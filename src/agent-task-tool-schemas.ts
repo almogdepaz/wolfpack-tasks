@@ -15,6 +15,7 @@ const EndpointParams = Type.Object({
 });
 export const SendParams = Type.Object({
 	to: EndpointParams,
+	continuation: Type.Optional(Type.Object({ id: Type.String({ minLength: 1, maxLength: 64 }), item: Type.String({ minLength: 1, maxLength: 64 }) })), 
 	task: Type.String({ minLength: 1, maxLength: 16 * 1024 }),
 	timeoutMs: Type.Optional(Type.Integer({ minimum: MIN_TASK_TIMEOUT_MS, maximum: MAX_TASK_TIMEOUT_MS })),
 });

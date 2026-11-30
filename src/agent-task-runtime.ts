@@ -335,6 +335,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 			}
 			inboxContext = undefined;
 			cancelBackgroundRefresh();
+			continuation.clear();
 			await ownedLoader.close();
 			if (recoveryEpoch !== lifecycleEpoch) return;
 			for (const task of activeTasks) {
@@ -447,8 +448,8 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 		cancelBackgroundRefresh();
 		inboxContext = undefined;
 		pendingRelayLossCount = undefined;
-		await ownedLoader?.close();
 		continuation.clear();
+		await ownedLoader?.close();
 	} };
 
 	const tools: AgentTaskToolDefinition[] = [];

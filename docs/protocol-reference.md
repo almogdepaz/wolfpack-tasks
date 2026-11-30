@@ -38,7 +38,7 @@ structured `continuation` status appears in tool text and details for bound task
 
 core waits 120 seconds after a bound report before its wake becomes due. the existing Claude pointer path and Pi follow-up path are unchanged and run first. core and plugin queues are independent: at most one wake per path per outcome is expected in normal handling, and duplicate turns are accepted, not arbitrated. consume/ACK remain idempotent.
 
-bindings disappear with the plugin lifetime. core continuation persistence does not recover plugin task RAM. use item deadlines and child-side reports before `agent_task_done` to cover the receipt-to-report crash window.
+bindings and outstanding bookkeeping belong to the owned task-core lifetime. relay-loss replacement and session shutdown retire all bindings, abort old HTTP work, and fence late completions before a new lifetime can use them. core continuation persistence does not recover plugin task RAM. use item deadlines and child-side reports before `agent_task_done` to cover the receipt-to-report crash window.
 
 ## history versus live state
 

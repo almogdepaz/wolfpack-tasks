@@ -24,7 +24,21 @@ Set `WOLFPACK_SESSION_NAME` for each Pi process. `WOLFPACK_PORT` defaults to `18
 }
 ```
 
-The `agent_task_send` schema is exactly `to`, `task`, and optional `timeoutMs`. Unsupported fields are rejected before admission: a pre-admission validation rejection creates no task. If an outcome is uncertain, idempotency remains necessary within the current lifetime; inspect the returned task ID rather than blindly creating another assignment.
+The `agent_task_send` schema is `to`, `task`, optional `timeoutMs`, and optional `continuation: { id, item }`. Unsupported fields are rejected before admission: a pre-admission validation rejection creates no task. If an outcome is uncertain, idempotency remains necessary within the current lifetime; inspect the returned task ID rather than blindly creating another assignment.
+
+## assignment continuation
+
+`continuation.id` identifies an existing local core continuation; `continuation.item` identifies its item. send first creates the task, then calls `bind` as `WOLFPACK_SESSION_ID` (not the session name). without this parameter, tool results and task behavior are unchanged. this works identically through Pi and Claude's shared runtime.
+
+after the existing plugin presentation/wake path runs, a canonical terminal reports `completed` for completion and `failed` for every other terminal status. bind also checks for an already-arrived terminal. reports omit `resultRef` unless the terminal's dedicated `result.continuationResultRef` field contains an absolute path. relative paths, prose, and `artifacts` are never inferred as report references. core owns file validation and digest calculation.
+
+ACK retains task lifecycle authority, then reads the current continuation outcome and calls `consume` with its status and optional digest. verify the result before ACK. successful operations are memoized in RAM; deterministic UUID operation IDs derive from task ID and verb. core `duplicate: true` replies are successes. repeated ACK can retry failed bookkeeping with the same operation IDs; there is no background retry timer. a failed report remains visible through `agent_task_status`.
+
+structured `continuation` status appears in tool text and details for bound tasks: `bound`, attempted `reported` and `consumed` booleans, and optional `error`. errors include `CONTINUATION_HTTP_<status>` (including older-server 404), `CONTINUATION_UNAVAILABLE` (network/timeout), `CONTINUATION_SESSION_REQUIRED`, `CONTINUATION_PORT_INVALID`, `CONTINUATION_INVALID_RESPONSE`, and `CONTINUATION_OUTCOME_MISSING`. calls have a two-second HTTP timeout. failures are logged and never change task lifecycle results. inspect core state before manual recovery; do not resend the assignment to repair continuation bookkeeping.
+
+core waits 120 seconds after a bound report before its wake becomes due. the existing Claude pointer path and Pi follow-up path are unchanged and run first. core and plugin queues are independent: at most one wake per path per outcome is expected in normal handling, and duplicate turns are accepted, not arbitrated. consume/ACK remain idempotent.
+
+bindings disappear with the plugin lifetime. core continuation persistence does not recover plugin task RAM. use item deadlines and child-side reports before `agent_task_done` to cover the receipt-to-report crash window.
 
 ## history versus live state
 

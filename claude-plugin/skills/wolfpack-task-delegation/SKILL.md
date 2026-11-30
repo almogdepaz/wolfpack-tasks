@@ -28,6 +28,16 @@ startup prompts (`--plan`, `--prompt-file`, `--prompt`) and `--notify-parent` re
 
 prefer one cohesive implementation handoff per approved PR or phase; split only at a real approval, design, isolation, or blocker boundary—not per issue, commit, finding, or verification checkpoint.
 
+## optional continuation binding
+
+for approved multi-step work on the same machine, create a core continuation item, then send with `continuation: { id, item }`. the shared Pi/Claude runtime binds the returned task ID as the owner identified by `WOLFPACK_SESSION_ID`. ordinary sends stay unchanged.
+
+the plugin reports canonical terminals: `completed` for completion, `failed` otherwise. the default report is presence-only. to request an artifact digest, the worker sets `agent_task_done.result.continuationResultRef` to an explicit absolute file path. core validates the file; relative `artifacts` paths do not opt in. prefer a child-side core report before completion and an item deadline to cover plugin crashes.
+
+verify the result, then ACK exactly once. ACK also consumes the current continuation outcome. inspect returned `continuation` flags (`bound`, attempted `reported`/`consumed`) and `error`; core HTTP, network, configuration, or validation failures do not fail the task operation. status retains the diagnostic; repeated ACK can retry bookkeeping with stable operation IDs. do not resend work to repair a continuation failure.
+
+the plugin wake path stays first. core waits 120 seconds after report, but independent queues can each produce one wake for the same outcome. inspect state on duplicate turns; do not repeat completed work. binding state remains RAM-only.
+
 ## role model selection
 
 This package names no models. Spawn mechanics, including model selection, belong to `wolfpack-tailnet-control`. In short: pass `--model "$WOLFPACK_IMPLEMENTER_MODEL"` for the editing implementer or `--model "$WOLFPACK_REVIEWER_MODEL"` for the read-only reviewer when that variable is set; otherwise omit `--model`, so the Pi child uses its configured default model. An explicit user or project model choice overrides both. never infer role or model from the session name.

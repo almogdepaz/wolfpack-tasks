@@ -25,6 +25,16 @@ parent agent  ── assignment ──>  worker agent
 
 completion ends the **task**, not the **session**. keep a worker for another assignment, or close it through wolfpack when you no longer need it.
 
+## optional assignment continuation
+
+on the same machine, pass `continuation: { id, item }` to `agent_task_send` to bind an existing core continuation item. Pi and Claude use the same runtime. the owner needs `WOLFPACK_SESSION_ID`; local HTTP authentication and `WOLFPACK_PORT` are reused.
+
+terminal results report `completed`, or `failed` for every other terminal status. reports are presence-only unless the worker sets `result.continuationResultRef` to an absolute artifact path. core validates and hashes that file; ordinary `artifacts` paths do not opt in. after verifying the result, call `agent_task_ack` to consume the item's current outcome.
+
+continuation failures never undo a send, terminal, or ACK. bound tool results and status expose `continuation` with `bound`, attempted `reported`/`consumed` flags, and a bounded `error` code. bound send/ACK calls wait at most two seconds total for bookkeeping; `pending: true` means background work continues. check status for its eventual result. unbound ACKs and lifecycle intake do not wait for continuation HTTP. see the [protocol reference](docs/protocol-reference.md#assignment-continuation) for recovery.
+
+the plugin wake path remains first; core waits 120 seconds after report. one wake from each path for the same outcome is accepted. handle duplicate turns by inspecting task and continuation state, not by repeating work. binding state is RAM-only and is retired, with outstanding work fenced, on relay-loss core replacement or shutdown; set item deadlines and have children report durable artifacts before completion to cover plugin crashes.
+
 ## use with wolfpack
 
 this is the ready-made integration. you need pi, a compatible wolfpack server (`volatile-v1` wire interface), and this package loaded in every participating pi session.

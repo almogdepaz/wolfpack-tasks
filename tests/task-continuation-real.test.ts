@@ -8,7 +8,7 @@ import { createTaskStore } from "../src/task-store";
 import { createInMemoryTaskRelay } from "../src/in-memory-task-relay";
 
 const checkout = process.env.PI_TASKS_CONTINUATION_CORE;
-async function until(predicate:()=>boolean) { const end=Date.now()+15000; while (!predicate()) { if(Date.now()>end) throw new Error("fixture timeout"); await Bun.sleep(30); } }
+async function until(predicate:()=>boolean|Promise<boolean>) { const end=Date.now()+15000; while (!await predicate()) { if(Date.now()>end) throw new Error("fixture timeout"); await Bun.sleep(30); } }
 test.skipIf(!checkout)("real core: plugin bind/report and consume across server restart", async()=>{
  const root=mkdtempSync("/tmp/plugin-continuation-"), state=join(root,"state"); mkdirSync(state);
  const socket=join(root,"broker.sock");
@@ -44,6 +44,7 @@ test.skipIf(!checkout)("real core: plugin bind/report and consume across server 
   const context={isIdle:()=>idle,hasPendingMessages:()=>false,sessionManager:{getEntries:()=>entries},ui:{setStatus(){},notify(){},theme:{fg:(_c:string,t:string)=>t}}};
   await runtime.lifecycle.session_start({},context);
   const get=async()=>await (await fetch(`http://127.0.0.1:${port}/api/continuations/v1/get?id=${created.record.id}`)).json() as any;
+  await until(async()=>(await get()).record.items[0].outcome?.status === "completed");
   expect((await get()).record.items[0].outcome.status).toBe("completed");
   await rpc("advance",{ms:600_000}); expect(pluginWakes).toBe(0);
   writeFileSync(join(state,"owner.control"),JSON.stringify({state:"idle"}));await Bun.sleep(400);await rpc("table");await rpc("advance",{ms:61_000});

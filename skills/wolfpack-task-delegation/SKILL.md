@@ -34,9 +34,9 @@ for approved multi-step work on the same machine, create a core continuation ite
 
 the plugin reports canonical terminals: `completed` for completion, `failed` otherwise. the default report is presence-only. to request an artifact digest, the worker sets `agent_task_done.result.continuationResultRef` to an explicit absolute file path. core validates the file; relative `artifacts` paths do not opt in. prefer a child-side core report before completion and an item deadline to cover plugin crashes.
 
-verify the result, then ACK exactly once. ACK also consumes the current continuation outcome. inspect returned `continuation` flags (`bound`, attempted `reported`/`consumed`) and `error`; core HTTP, network, configuration, or validation failures do not fail the task operation. status retains the diagnostic; repeated ACK can retry bookkeeping with stable operation IDs. do not resend work to repair a continuation failure.
+verify the result, then ACK exactly once. ACK also consumes the current continuation outcome. inspect returned `continuation` flags (`bound`, attempted `reported`/`consumed`) and `error`; core HTTP, network, configuration, or validation failures do not fail the task operation. bound send/ACK calls wait at most two seconds total for bookkeeping. `pending: true` means work continues in the background; inspect status later without resending the assignment. unbound ACKs and lifecycle intake do not wait for continuation HTTP. status retains the diagnostic; repeated ACK can retry bookkeeping with stable operation IDs. do not resend work to repair a continuation failure.
 
-the plugin wake path stays first. core waits 120 seconds after report, but independent queues can each produce one wake for the same outcome. inspect state on duplicate turns; do not repeat completed work. binding state remains RAM-only.
+the plugin wake path stays first. core waits 120 seconds after report, but independent queues can each produce one wake for the same outcome. inspect state on duplicate turns; do not repeat completed work. binding state remains RAM-only and belongs to the task-core lifetime: relay-loss replacement and shutdown retire bindings, abort outstanding requests, and fence late completions.
 
 ## role model selection
 

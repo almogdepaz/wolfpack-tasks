@@ -258,7 +258,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 			// Task mail first. Child events received by this intake are presented even when task delivery failed.
 			if (isCurrent()) presentChildEvents(host, context, activeCore.childEvents);
 		}
-		if (isCurrent()) await continuation.refresh(activeCore);
+		if (isCurrent() && continuation.hasBindings()) continuation.refresh(activeCore);
 		return outboxError ?? inboxOutboxError;
 	});
 	const cancelBackgroundRefresh = (): void => {
@@ -536,7 +536,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 	}));
 	tools.push(defineTool({
 		name: "agent_task_ack", label: "Acknowledge Agent Task", description: "Record parent acknowledgement as an origin-owned logical event.", parameters: TaskIdParams,
-		async execute(_id, params, signal) { try { const activeCore = await configuredCore(signal); await activeCore.acknowledgeParent(params.taskId, signal); void requestRefresh(); const linked = await continuation.consume(activeCore, params.taskId); return toolResult({ taskId: params.taskId, ...(linked && { continuation: linked }) }, `## task acknowledged\n- task: \`${params.taskId}\``); } catch (error) { return taskError(error); } },
+		async execute(_id, params, signal) { try { const activeCore = await configuredCore(signal); await activeCore.acknowledgeParent(params.taskId, signal); void requestRefresh(); const linked = continuation.has(params.taskId) ? await continuation.consume(activeCore, params.taskId) : undefined; return toolResult({ taskId: params.taskId, ...(linked && { continuation: linked }) }, `## task acknowledged\n- task: \`${params.taskId}\``); } catch (error) { return taskError(error); } },
 	}));
 	tools.push(defineTool({
 		name: "agent_task_done", label: "Complete Agent Task", description: "Record a terminal intent in this lifetime before relay submission.", parameters: DoneParams,

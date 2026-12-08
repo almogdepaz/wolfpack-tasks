@@ -153,7 +153,7 @@ describe("v2-only package", () => {
 		expect(skill).toContain("never fall back to a startup prompt for delegated work");
 		expect(skill).not.toContain("Full-startup children have no endpoint task ID");
 		for (const detail of [
-			"one persistent implementer and one persistent read-only reviewer",
+			"add a separate read-only reviewer when independent review is worth its cost",
 			"Do not rotate a healthy role session for routine corrections",
 			"terminal `send` is only for explicit human steering",
 			"independently verifies files, diff, tests, and artifacts",

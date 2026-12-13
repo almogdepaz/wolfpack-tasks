@@ -1,10 +1,10 @@
-import { createAgentTaskRuntime, WORKER_GATE_DENIAL_CODE } from "../agent-task-runtime";
+import { createAgentTaskRuntime } from "../agent-task-runtime";
 import type { AgentTaskHost, AgentTaskRuntime, AgentTaskRuntimeContext, AgentTaskToolDefinition, AgentTaskToolResult, ConfiguredCoreFactory } from "../agent-task-runtime";
 import { createConfiguredTaskCore } from "../configured-task-core";
 import type { TaskCore } from "../task-core";
 import { TaskEnvelopeKind, TaskProtocolError } from "../task-protocol";
 import type { TaskInboxItem } from "../task-core";
-import { CLAUDE_PLUGIN, HARNESS_PRE_ASSIGNMENT_TOOLS } from "./constants";
+import { CLAUDE_PLUGIN } from "./constants";
 import type { ClaudeEnvironment } from "./environment";
 import { isRecord } from "./json-rpc";
 import { NOTIFY_PARENT_LISTING, NOTIFY_PARENT_TOOL, notifyParent, notifyParentAvailable } from "./notify-parent";
@@ -12,8 +12,6 @@ import { createStatusFile } from "./status-file";
 import type { ClaudeStatusFile } from "./status-file";
 import { validateToolArguments } from "./validation";
 import { createWakeController } from "./wake";
-import { listenWorkerGate, WORKER_GATE_ANSWER_WAIT_MS } from "./worker-gate";
-import type { WorkerGateAnswer, WorkerGateListener } from "./worker-gate";
 import type { CommandRunner } from "../wolfpack-command";
 import type { WakeController, WakeTimers, WakeTiming } from "./wake";
 
@@ -59,11 +57,9 @@ export interface ClaudeTaskAdapter {
 }
 
 const INBOX_TOOL = "agent_task_inbox";
-/** Any native tool name: the runtime gates every non-task tool alike, so this probe stands for all of them. */
-const GATE_PROBE_TOOL = "Bash";
 /** Events the plugin's hooks/hooks.json sends to the lifecycle tool. */
-export const LIFECYCLE_HOOK_EVENTS = Object.freeze(["prompt", "pre_tool", "tool_batch", "stop", "stop_failure"] as const);
-const LIFECYCLE_HOOK_FIELDS = Object.freeze(["session_id", "tool_name", "agent_id"] as const);
+export const LIFECYCLE_HOOK_EVENTS = Object.freeze(["prompt", "tool_batch", "stop", "stop_failure"] as const);
+const LIFECYCLE_HOOK_FIELDS = Object.freeze(["session_id", "agent_id"] as const);
 
 export function createClaudeTaskAdapter(options: ClaudeTaskAdapterOptions): ClaudeTaskAdapter {
 	const environment = options.environment;
@@ -137,49 +133,10 @@ export function createClaudeTaskAdapter(options: ClaudeTaskAdapterOptions): Clau
 		: createAgentTaskRuntime(host, undefined, async (signal, rebind) => observeIntake(await createCore(signal, rebind)) as Awaited<ReturnType<ConfiguredCoreFactory>>);
 	const tools = new Map(runtime.tools.map((tool) => [tool.name, tool]));
 
-	// Worker mode only: the gate decision that the fail-closed PreToolUse command hook asks for over the gate socket
-	// (see worker-gate.ts). It lives only in this process, so no answer can come from a previous server lifetime.
-	const gateEnabled = runtime.workerGateEnabled;
-	const GATE_STOPPED: WorkerGateAnswer = { authorized: false, reason: `${WORKER_GATE_DENIAL_CODE}: the wolfpack-tasks MCP server stopped` };
-	let gateAnswer: WorkerGateAnswer = { authorized: false, reason: `${WORKER_GATE_DENIAL_CODE}: the worker gate has not been evaluated` };
-	let gateListener: WorkerGateListener | undefined;
-	let gateQueue: Promise<void> = Promise.resolve();
-	let queuedGateRefresh: Promise<void> | undefined;
-	/**
-	 * Re-evaluates the gate. Serialized, so an older evaluation never overwrites a newer one. A refresh that has not
-	 * started yet is shared: it still runs after every earlier change, and a hung evaluation cannot grow the queue.
-	 */
-	const refreshGate = (): Promise<void> => {
-		if (!gateEnabled) return gateQueue;
-		if (queuedGateRefresh) return queuedGateRefresh;
-		const run = gateQueue.then(async () => {
-			queuedGateRefresh = undefined;
-			if (closed) return;
-			let decision: { readonly block: boolean; readonly reason: string } | undefined;
-			try {
-				decision = await runtime.lifecycle.tool_call({ toolName: GATE_PROBE_TOOL, input: {} }, { sessionManager });
-			} catch (error) {
-				decision = { block: true, reason: error instanceof Error ? error.message : String(error) };
-			}
-			gateAnswer = decision?.block ? { authorized: false, reason: decision.reason } : { authorized: true, reason: null };
-		});
-		queuedGateRefresh = run;
-		gateQueue = run;
-		return run;
-	};
-	/** Answers one hook request: a fresh evaluation when it completes in time, otherwise the latest one. */
-	const answerGate = async (): Promise<WorkerGateAnswer> => {
-		if (closed) return GATE_STOPPED;
-		let cancelWait: (() => void) | undefined;
-		await Promise.race([refreshGate(), new Promise<void>((resolve) => { cancelWait = options.timers.setTimeout(resolve, WORKER_GATE_ANSWER_WAIT_MS); })]);
-		cancelWait?.();
-		return closed ? GATE_STOPPED : gateAnswer;
-	};
-
-	const notifyAvailable = notifyParentAvailable(environment, runtime.workerGateEnabled);
+	const notifyAvailable = notifyParentAvailable(environment);
 	const executeTool = async (name: string, args: unknown, signal: AbortSignal): Promise<McpToolResult> => {
 		if (name === NOTIFY_PARENT_TOOL) {
-			if (!notifyAvailable) return errorResult(`${NOTIFY_PARENT_TOOL} is not available: it requires WOLFPACK_PARENT_SESSION_ID and a session that is not a task worker`);
+			if (!notifyAvailable) return errorResult(`${NOTIFY_PARENT_TOOL} is not available: it requires WOLFPACK_PARENT_SESSION_ID`);
 			wake?.activity("busy");
 			return notifyParent(args, { environment, env: options.env, fetch: options.fetch ?? fetch, signal });
 		}
@@ -189,8 +146,6 @@ export function createClaudeTaskAdapter(options: ClaudeTaskAdapterOptions): Clau
 		try { params = validateToolArguments(name, tool.parameters, args ?? {}); } catch (error) { return errorResult(error instanceof Error ? error.message : String(error)); }
 		// A model tool call means the session is working, even if the activity hooks are unavailable.
 		wake?.activity("busy");
-		const decision = await runtime.lifecycle.tool_call({ toolName: name, input: params }, { sessionManager, signal });
-		if (decision?.block) return errorResult(decision.reason);
 		try {
 			if (name === INBOX_TOOL) return await runInbox(tool, params, signal);
 			return mcpResult(await tool.execute(name, params as never, signal, undefined, context), []);
@@ -241,34 +196,14 @@ export function createClaudeTaskAdapter(options: ClaudeTaskAdapterOptions): Clau
 				onChange: (patch) => status?.update(patch),
 			});
 			await runtime.lifecycle.session_start({}, context);
-			if (gateEnabled && !closed) {
-				await refreshGate();
-				const listener = await listenWorkerGate({ path: environment.gateSocketPath, sessionId: environment.sessionId, answer: answerGate, log: options.log });
-				// A shutdown during listen did not see this listener.
-				if (closed) await listener?.close();
-				else gateListener = listener;
-			}
 		},
-		async callTool(name, args, signal) {
-			const result = await executeTool(name, args, signal);
-			// The next native tool call must see the authorization this result granted or revoked.
-			await refreshGate();
-			return result;
-		},
+		callTool: executeTool,
 		async hook(input) {
 			if (!isRecord(input) || closed) return "";
 			switch (input.event) {
 				case "prompt":
 					wake?.activity("busy");
 					return "";
-				case "pre_tool": {
-					wake?.activity("busy");
-					const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
-					// Own tools are gated inside tools/call with their validated input.
-					if (!runtime.workerGateEnabled || toolName.startsWith(CLAUDE_PLUGIN.toolPrefix) || HARNESS_PRE_ASSIGNMENT_TOOLS.has(toolName)) return "";
-					const decision = await runtime.lifecycle.tool_call({ toolName, input: {} }, { sessionManager });
-					return decision?.block ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.reason } }) : "";
-				}
 				case "tool_batch":
 					void runtime.lifecycle.turn_end({}, context);
 					return "";
@@ -285,8 +220,6 @@ export function createClaudeTaskAdapter(options: ClaudeTaskAdapterOptions): Clau
 			if (closed) return;
 			closed = true;
 			wake?.close();
-			await gateListener?.close();
-			gateListener = undefined;
 			await runtime.lifecycle.session_shutdown({}, context);
 		},
 	};

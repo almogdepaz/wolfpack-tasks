@@ -1,17 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 
 import { CLAUDE_PLUGIN } from "../src/claude/constants";
-import { readClaudeEnvironment } from "../src/claude/environment";
-import { queryWorkerGate, WORKER_GATE_ANSWER_WAIT_MS } from "../src/claude/worker-gate";
 import { createInMemoryTaskRelay } from "../src/in-memory-task-relay";
 import { createTaskCore } from "../src/task-core";
 import type { TaskCore } from "../src/task-core";
 import { createTaskStore } from "../src/task-store";
 import { TaskProtocolError } from "../src/task-protocol";
 import { runTaskRelayConformance } from "../src/task-relay-conformance";
-import { WORKER_COORDINATION_FORBIDDEN_CODE, WORKER_GATE_DENIAL_CODE } from "../src/agent-task-runtime";
 import { SESSION_ID, sequence, startHarness, waitFor, wolfpackEnv } from "./claude-harness";
 import type { Harness } from "./claude-harness";
 
@@ -131,7 +128,7 @@ test("the inbox stays compact with long task histories and preserves delivered a
 	expect(Buffer.byteLength(JSON.stringify(status))).toBeLessThan(4_096);
 });
 
-test("a worker completion echo requests no Claude pointer and leaves the worker gate closed", async () => {
+test("a worker completion echo requests no Claude pointer", async () => {
 	const { relay, origin, worker, harness } = await fixture({ worker: true });
 	const taskId = await assign(origin, worker, harness, "complete without an echo turn");
 	await waitFor(() => pointers(harness).length === 1);
@@ -146,7 +143,6 @@ test("a worker completion echo requests no Claude pointer and leaves the worker 
 	expect(pointers(harness)).toHaveLength(1);
 	const inbox = await harness.callTool("agent_task_inbox");
 	expect(inbox.content.map(part => part.text).join("\n")).not.toContain("## task completed");
-	expect(await harness.hook({ event: "pre_tool", tool_name: "Bash" })).toContain(WORKER_GATE_DENIAL_CODE);
 
 	// External information remains actionable even though the worker has closed its task.
 	await origin.submitIntent({ taskId, type: "task.information", payload: { message: "parent follow-up remains visible" } });
@@ -202,30 +198,43 @@ test("the status file records the wake mode and protocol version", async () => {
 	expect(statSync(path).mode & 0o777).toBe(0o600);
 });
 
-test("the worker gate denies other tools through the PreToolUse hook until an assignment is returned", async () => {
+test.each([false, true])("a Claude worker can originate a task (assigned: %s)", async assigned => {
 	const { origin, worker, harness } = await fixture({ worker: true });
-	const denied = JSON.parse(await harness.hook({ event: "pre_tool", tool_name: "Bash" })) as { hookSpecificOutput: Record<string, string> };
-	expect(denied.hookSpecificOutput).toMatchObject({ hookEventName: "PreToolUse", permissionDecision: "deny" });
-	expect(denied.hookSpecificOutput.permissionDecisionReason).toContain(WORKER_GATE_DENIAL_CODE);
-	expect(await harness.hook({ event: "pre_tool", tool_name: "ToolSearch" })).toBe("");
-	expect(await harness.hook({ event: "pre_tool", tool_name: `${CLAUDE_PLUGIN.toolPrefix}agent_task_inbox` })).toBe("");
-
-	const send = await harness.callTool("agent_task_send", { to: origin.endpoint, task: "nested" });
-	expect(send.isError).toBe(true);
-	expect(send.content[0]?.text).toContain(WORKER_COORDINATION_FORBIDDEN_CODE);
-	const message = await harness.callTool("agent_task_message", { taskId: "unknown", type: "question", message: "hello" });
-	expect(message.content[0]?.text).toContain(WORKER_GATE_DENIAL_CODE);
-
-	const taskId = await assign(origin, worker, harness, "gated assignment");
-	await waitFor(() => pointers(harness).length === 1);
-	await harness.callTool("agent_task_inbox");
-	expect(await harness.hook({ event: "pre_tool", tool_name: "Bash" })).toBe("");
-	const done = await harness.callTool("agent_task_done", { taskId, status: "completed", summary: "done" });
-	expect(done.isError).toBeUndefined();
+	if (assigned) {
+		const taskId = await assign(origin, worker, harness, "incoming assignment");
+		await waitFor(() => pointers(harness).length === 1);
+		await harness.callTool("agent_task_inbox");
+		expect(worker.getTask(taskId)?.status).toBe("active");
+	}
+	const sent = await harness.callTool("agent_task_send", { to: origin.endpoint, task: "independent task" });
+	expect(sent.isError).toBeUndefined();
+	const taskId = sent.structuredContent!.taskId as string;
+	await origin.receive();
+	expect(origin.getTask(taskId)).toMatchObject({ origin: worker.endpoint, task: "independent task" });
+	expect((await harness.callTool("agent_task_cancel", { taskId })).isError).toBeUndefined();
+	expect((await harness.callTool("agent_task_ack", { taskId })).isError).toBeUndefined();
 });
 
-/** A worker whose first core fails `connect` on demand; the rebind returns a fresh endpoint, after `rebind` settles. */
-async function relayLossFixture(options: { rebind?: Promise<unknown>; active?: boolean } = {}) {
+test("a Claude worker can report only on known tasks and cannot ACK the assignment it received", async () => {
+	const { origin, worker, harness } = await fixture({ worker: true });
+	const taskId = await assign(origin, worker, harness, "report on this task");
+	await waitFor(() => pointers(harness).length === 1);
+	await harness.callTool("agent_task_inbox");
+	for (const [name, params] of [
+		["agent_task_message", { type: "question", message: "hello" }],
+		["agent_task_done", { status: "completed", summary: "done" }],
+	] as const) {
+		const unknown = await harness.callTool(name, { taskId: "unknown", ...params });
+		expect(unknown.structuredContent).toMatchObject({ error: { code: "UNKNOWN_TASK" } });
+		expect((await harness.callTool(name, { taskId, ...params })).isError).toBeUndefined();
+	}
+	await origin.receive();
+	expect(origin.getTask(taskId)?.status).toBe("completed");
+	expect((await harness.callTool("agent_task_ack", { taskId })).structuredContent).toMatchObject({ error: { code: "NOT_ORIGIN" } });
+});
+
+/** A worker whose first core fails `connect` on demand; the rebind returns a fresh endpoint. */
+async function relayLossFixture(options: { active?: boolean } = {}) {
 	process.env.WOLFPACK_TASK_WORKER = "1";
 	const relay = claudePathRelay();
 	const origin = createTaskCore({ endpoint: { relay: "memory", id: "parent" }, relay, store: createTaskStore(), ids: sequence("parent") });
@@ -246,7 +255,6 @@ async function relayLossFixture(options: { rebind?: Promise<unknown>; active?: b
 					await worker.connect();
 				} };
 			}
-			await options.rebind;
 			await fresh.connect();
 			return fresh;
 		},
@@ -264,15 +272,10 @@ async function relayLossFixture(options: { rebind?: Promise<unknown>; active?: b
 	return {
 		origin, fresh, harness, lost, env,
 		factoryCalls: () => factoryCalls,
-		/** Makes the next background refresh lose the relay, without any gate refresh of its own. */
-		loseRelay() { connectionError = "RELAY_RESET"; },
 		async reset() {
 			connectionError = "RELAY_RESET";
 			await harness.hook({ event: "stop" });
-			await waitFor(async () => {
-				const verdict = await harness.hook({ event: "pre_tool", tool_name: "Bash" });
-				return factoryCalls === 2 && (options.active === false || verdict.includes("RELAY_STATE_LOST"));
-			});
+			await waitFor(() => factoryCalls === 2);
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		},
 	};
@@ -317,110 +320,3 @@ test("a buffered relay-loss note does not suppress the wake for a later assignme
 	expect(inbox).toContain(lost);
 	expect(inbox).toContain("assignment after the reset");
 });
-
-const gateSocket = (env: Record<string, string | undefined>): string => {
-	const environment = readClaudeEnvironment(env);
-	if (environment.kind !== "ready") throw new Error(`environment is ${environment.kind}`);
-	return environment.gateSocketPath;
-};
-const queryGate = (env: Record<string, string | undefined>) => queryWorkerGate(gateSocket(env), { sessionId: SESSION_ID, toolName: "Bash" });
-
-test("a worker server answers the gate socket from its current decision and closes and unlinks it on shutdown", async () => {
-	const { origin, worker, harness, env } = await fixture({ worker: true });
-	expect(await queryGate(env)).toEqual({ ok: true, authorized: false, reason: WORKER_GATE_DENIAL_CODE });
-
-	const taskId = await assign(origin, worker, harness, "gated assignment");
-	await waitFor(() => pointers(harness).length === 1);
-	await harness.callTool("agent_task_inbox");
-	expect(await queryGate(env)).toEqual({ ok: true, authorized: true, reason: null });
-
-	await harness.callTool("agent_task_done", { taskId, status: "completed", summary: "done" });
-	expect(await queryGate(env)).toMatchObject({ ok: true, authorized: false });
-
-	await harness.server.shutdown();
-	expect(existsSync(gateSocket(env))).toBe(false);
-	expect(await queryGate(env)).toEqual({ ok: false, detail: expect.stringContaining("task server socket is missing") });
-});
-
-test("the gate answer follows a parent cancellation without a task tool call", async () => {
-	const { origin, worker, harness, env } = await fixture({ worker: true });
-	const taskId = await assign(origin, worker, harness, "cancelled assignment");
-	await waitFor(() => pointers(harness).length === 1);
-	await harness.callTool("agent_task_inbox");
-	expect(await queryGate(env)).toMatchObject({ ok: true, authorized: true });
-	await origin.submitIntent({ taskId, type: "task.cancelled", payload: {} });
-	await harness.hook({ event: "stop" });
-	await waitFor(async () => (await queryGate(env)).ok && !(await queryGate(env) as { authorized: boolean }).authorized);
-});
-
-test("an ordinary server opens no gate socket", async () => {
-	const { origin, worker, harness, env } = await fixture();
-	await assign(origin, worker, harness, "ordinary assignment");
-	await waitFor(() => pointers(harness).length === 1);
-	await harness.callTool("agent_task_inbox");
-	expect(existsSync(dirname(gateSocket(env)))).toBe(false);
-});
-
-test("a restarted worker server replaces the stale socket of a killed server", async () => {
-	const env = wolfpackEnv();
-	const path = gateSocket(env);
-	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	// A killed server's socket: bound, then abandoned without close.
-	const killed = Bun.spawn([process.execPath, "-e", `require("node:net").createServer().listen(${JSON.stringify(path)}, () => console.log("ready"))`], { stdout: "pipe" });
-	await killed.stdout.getReader().read();
-	killed.kill("SIGKILL");
-	await killed.exited;
-	expect(lstatSync(path).isSocket()).toBe(true);
-	expect(await queryGate(env)).toEqual({ ok: false, detail: expect.stringContaining("connection refused") });
-	await fixture({ worker: true, env });
-	expect(await queryGate(env)).toEqual({ ok: true, authorized: false, reason: WORKER_GATE_DENIAL_CODE });
-});
-
-test("a slow fresh evaluation answers from this lifetime's last decision after the wait, and a new server starts at deny", async () => {
-	let release!: () => void;
-	const rebind = new Promise<void>((resolve) => { release = resolve; });
-	const { harness, env, factoryCalls, loseRelay } = await relayLossFixture({ rebind });
-	expect(await queryGate(env)).toEqual({ ok: true, authorized: true, reason: null });
-	// The worker-mode background refresh (1 s) loses the relay; the rebind then holds every evaluation on the new core.
-	loseRelay();
-	await waitFor(() => factoryCalls() === 2, 4_000);
-	const startedAt = Date.now();
-	expect(await queryGate(env)).toEqual({ ok: true, authorized: true, reason: null });
-	const waitedMs = Date.now() - startedAt;
-	expect(waitedMs).toBeGreaterThanOrEqual(WORKER_GATE_ANSWER_WAIT_MS - 50);
-	expect(waitedMs).toBeLessThan(WORKER_GATE_ANSWER_WAIT_MS + 1_000);
-	release();
-	await waitFor(async () => { const answer = await queryGate(env); return answer.ok && !answer.authorized; });
-	expect(await queryGate(env)).toMatchObject({ ok: true, authorized: false, reason: expect.stringContaining("RELAY_STATE_LOST") });
-
-	// A new server lifetime for the same session holds no earlier decision: it answers deny.
-	await harness.server.shutdown();
-	await fixture({ worker: true, env });
-	expect(await queryGate(env)).toEqual({ ok: true, authorized: false, reason: WORKER_GATE_DENIAL_CODE });
-}, 10_000);
-
-const node = Bun.which("node");
-
-test.skipIf(!node)("the bundled gate hook asks the running server: deny before assignment, allow while assigned, deny after completion and shutdown", async () => {
-	const { origin, worker, harness, env } = await fixture({ worker: true });
-	const runGate = async (): Promise<{ exitCode: number; stderr: string }> => {
-		const child = Bun.spawn([node!, join(import.meta.dir, "..", "claude-plugin", CLAUDE_PLUGIN.gateBundle)], {
-			stdin: "pipe", stdout: "pipe", stderr: "pipe",
-			env: { PATH: process.env.PATH ?? "", WOLFPACK_SESSION_ID: SESSION_ID, WOLFPACK_SESSION_NAME: "claude-worker", WOLFPACK_DIR: env.WOLFPACK_DIR!, WOLFPACK_TASK_WORKER: "1" },
-		});
-		child.stdin.write(JSON.stringify({ tool_name: "Bash" }));
-		await child.stdin.end();
-		const [stderr, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited]);
-		return { exitCode, stderr };
-	};
-	expect(await runGate()).toMatchObject({ exitCode: 2, stderr: expect.stringContaining(WORKER_GATE_DENIAL_CODE) });
-	const taskId = await assign(origin, worker, harness, "gated assignment");
-	await waitFor(() => pointers(harness).length === 1);
-	await harness.callTool("agent_task_inbox");
-	expect(await runGate()).toEqual({ exitCode: 0, stderr: "" });
-	await harness.callTool("agent_task_done", { taskId, status: "completed", summary: "done" });
-	expect((await runGate()).exitCode).toBe(2);
-	await harness.callTool("agent_task_inbox");
-	await harness.server.shutdown();
-	expect(await runGate()).toMatchObject({ exitCode: 2, stderr: expect.stringContaining("task server socket is missing") });
-}, 15_000);

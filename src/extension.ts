@@ -9,8 +9,6 @@ import type { TaskCore } from "./task-core";
 export {
 	ACTIVE_POLL_MS,
 	IDLE_POLL_MS,
-	WORKER_COORDINATION_FORBIDDEN_CODE,
-	WORKER_GATE_DENIAL_CODE,
 	createConfiguredCoreLoader,
 	createSingleFlightInboxRefresh,
 	outboxFailureStatus,
@@ -25,7 +23,6 @@ export function registerAgentTaskTools(pi: ExtensionAPI, core: TaskCore | undefi
 		sendMessage(message, options) { pi.sendMessage(message, options); },
 		appendEntry(customType, data) { pi.appendEntry(customType, data); },
 	}, core, createCore);
-	pi.on("tool_call", lifecycle.tool_call);
 	pi.on("session_start", lifecycle.session_start);
 	pi.on("agent_end", lifecycle.agent_end);
 	pi.on("agent_settled", lifecycle.agent_settled);

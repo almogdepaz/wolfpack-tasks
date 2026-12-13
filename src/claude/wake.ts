@@ -79,8 +79,8 @@ interface Outstanding {
 }
 
 /**
- * Channel pointer plus the D6 fallback. Activity comes from Claude Code hooks: UserPromptSubmit and PreToolUse mean
- * busy, Stop means idle. A fresh session starts idle because no turn has begun. The fallback never runs while busy.
+ * Channel pointer plus the D6 fallback. UserPromptSubmit and model calls to the plugin mean busy;
+ * Stop and StopFailure mean idle. A fresh session starts idle. The fallback never runs while busy.
  *
  * Failure policy: a status check has no terminal side effect, so a failed, unreadable or not-ready status (or a runner
  * error such as ENOENT) is retried for the same idle pointer up to `statusAttempts`; then the pointer is released and

@@ -172,7 +172,7 @@ test("concurrent refresh requests coalesce into one trailing refresh and never o
 	} finally { h.release(); await h.close(); }
 });
 
-test("a gate-enabled worker without an eligible assignment polls every ACTIVE_POLL_MS", async () => {
+test("an idle task worker without an assignment polls every ACTIVE_POLL_MS", async () => {
 	jest.useFakeTimers();
 	const previous = process.env.WOLFPACK_TASK_WORKER;
 	process.env.WOLFPACK_TASK_WORKER = "1";

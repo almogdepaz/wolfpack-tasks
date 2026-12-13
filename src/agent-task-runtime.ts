@@ -4,8 +4,8 @@ import { abortableSleep } from "./abortable-sleep";
 import { DoneParams, InboxParams, MessageParams, ResolveParams, SendParams, STATUS_MESSAGE_PAGE_DEFAULT, STATUS_MESSAGE_PAGE_MAX, STATUS_MESSAGE_PAGE_MAX_UNITS, StatusParams, TaskIdParams, WaitParams } from "./agent-task-tool-schemas";
 import { resolveTaskEndpoint, type SessionLookupHost } from "./task-resolve";
 import { createTaskWorkScope } from "./task-work-scope";
-import { taskWorkerModeEnabled, WORKER_GATE_DENIAL_CODE } from "./task-worker-mode";
-import { deliverTaskInbox, taskEntryEvidence, type TaskEntryEvidence } from "./task-inbox";
+import { taskWorkerModeEnabled } from "./task-worker-mode";
+import { deliverTaskInbox, taskEntryEvidence } from "./task-inbox";
 import { RELAY_LOSS_CODES, taskErrorClass } from "./task-errors";
 import { TASK_EVENT_TYPES, TaskDeliveryEvidenceState, TaskDeliveryStage, TaskOutboxDeliveryError, TaskProtocolError, isBlockedOutboxDeliveryCode } from "./task-protocol";
 import { CHILD_EVENTS_CUSTOM_TYPE, CHILD_EVENTS_RECORD_CUSTOM_TYPE, CHILD_EVENTS_WAKE_CUSTOM_TYPE, CHILD_EVENTS_WAKE_TEXT, renderChildEvents } from "./child-events";
@@ -25,15 +25,9 @@ const TARGET_NOT_REGISTERED_CODE = "TARGET_NOT_REGISTERED";
 const ASSIGNMENT_EVENTS: ReadonlySet<string> = new Set(["task.created", "task.reassigned"]);
 const RELAY_STATE_LOST_CODE = "RELAY_STATE_LOST";
 const RELAY_LOSS_CUSTOM_TYPE = "pi-tasks-relay-loss";
-const LOST_ASSIGNMENT_MAX_IDS = 8;
-const LOST_ASSIGNMENT_ID_MAX_CHARS = 128;
-const RELAY_LOSS_RECOVERY_GUIDANCE = "Parent/coordinator: independently verify work and side effects, obtain the worker's fresh taskEndpoint from structured Wolfpack session status, then send a new explicit assignment for the remaining scope. Do not replay the old task ID or infer a canonical outcome from local failure. Worker must wait for that assignment; old history does not authorize work.";
+const RELAY_LOSS_RECOVERY_GUIDANCE = "Parent/coordinator: independently verify work and side effects, obtain the worker's fresh taskEndpoint from structured Wolfpack session status, then send a new explicit assignment for the remaining scope. Do not replay the old task ID or infer a canonical outcome from local failure. Old history does not restore a lost task.";
 const WAIT_BACKOFF_INITIAL_MS = 250;
 const WAIT_BACKOFF_MAX_MS = 2_000;
-const PRE_ASSIGNMENT_TOOLS = new Set(["agent_task_inbox", "agent_task_status", "agent_task_wait"]);
-const COORDINATOR_ONLY_TASK_TOOLS = new Set(["agent_task_send", "agent_task_cancel", "agent_task_ack"]);
-export { WORKER_GATE_DENIAL_CODE };
-export const WORKER_COORDINATION_FORBIDDEN_CODE = "WOLFPACK_TASK_WORKER_COORDINATION_FORBIDDEN";
 
 /** Host operations the runtime needs: insert a model-visible message (optionally waking the model) and append a custom history entry. */
 export interface AgentTaskHost extends SessionLookupHost {
@@ -54,7 +48,6 @@ export interface AgentTaskRuntimeContext {
 		notify(message: string, type?: "info" | "warning" | "error"): void;
 		readonly theme: { fg(color: "warning", text: string): string };
 	};
-	readonly signal?: AbortSignal | undefined;
 }
 
 export interface AgentTaskToolResult {
@@ -71,18 +64,8 @@ export interface AgentTaskToolDefinition<TParams extends TSchema = TSchema> {
 	execute(toolCallId: string, params: Static<TParams>, signal: AbortSignal | undefined, onUpdate: ((update: AgentTaskToolResult) => void) | undefined, context: AgentTaskRuntimeContext): Promise<AgentTaskToolResult>;
 }
 
-export interface ToolCallGateEvent {
-	readonly toolName: string;
-	readonly input: unknown;
-}
-export interface ToolCallGateDecision {
-	readonly block: true;
-	readonly reason: string;
-}
-
 /** Host lifecycle hooks. Pi maps them one to one to its extension events; other hosts map their own lifecycle onto them. */
 export interface AgentTaskLifecycle {
-	tool_call(event: ToolCallGateEvent, context: Pick<AgentTaskRuntimeContext, "sessionManager" | "signal">): Promise<ToolCallGateDecision | undefined>;
 	session_start(event: unknown, context: AgentTaskRuntimeContext): Promise<void>;
 	agent_end(event: unknown, context: AgentTaskRuntimeContext): Promise<void>;
 	agent_settled(event: unknown, context: AgentTaskRuntimeContext): Promise<void>;
@@ -94,8 +77,6 @@ export interface AgentTaskRuntime {
 	readonly lifecycle: AgentTaskLifecycle;
 	/** Tools in registration order. */
 	readonly tools: readonly AgentTaskToolDefinition[];
-	/** True when `WOLFPACK_TASK_WORKER=1` activated the worker gate. */
-	readonly workerGateEnabled: boolean;
 }
 
 function defineTool<TParams extends TSchema>(tool: AgentTaskToolDefinition<TParams>): AgentTaskToolDefinition {
@@ -159,18 +140,11 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 	let inboxContext: AgentTaskRuntimeContext | undefined;
 	let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
 	let lifecycleEpoch = 0;
-	const closingTaskIds = new Set<string>();
-	const workerGateEnabled = taskWorkerModeEnabled();
+	const taskWorker = taskWorkerModeEnabled();
 	const ownedLoader = core === undefined ? createConfiguredCoreLoader(createCore) : undefined;
 	const configuredCore: ConfiguredCoreFactory = ownedLoader ?? (async (): Promise<TaskCore> => core!);
 	let relayLossRecovery: Promise<void> | undefined;
 	let pendingRelayLossCount: number | undefined;
-	// Bounded diagnostic text from confirmed loss only; never consulted as authorization evidence.
-	let lostWorkerAssignmentDiagnostic: string | undefined;
-	const workerAssignmentDenial = (): { block: true; reason: string } => ({
-		block: true,
-		reason: lostWorkerAssignmentDiagnostic === undefined ? WORKER_GATE_DENIAL_CODE : `${WORKER_GATE_DENIAL_CODE}: ${lostWorkerAssignmentDiagnostic}`,
-	});
 	const refreshInbox = createSingleFlightInboxRefresh(async (signal) => {
 		const context = inboxContext;
 		const epoch = lifecycleEpoch;
@@ -248,7 +222,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 				sendMessage(message, options) { if (isCurrent()) host.sendMessage(message, options); },
 				appendEntry(customType, data) { if (isCurrent()) host.appendEntry(customType, data); },
 			}, guardedCore, {
-				taskWorker: workerGateEnabled,
+				taskWorker,
 				isIdle: (): boolean => isCurrent() && context.isIdle(),
 				hasPendingMessages: (): boolean => !isCurrent() || context.hasPendingMessages(),
 				sessionManager: context.sessionManager,
@@ -271,9 +245,8 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 			if (inboxContext && lifecycleEpoch === epoch) void requestRefresh();
 		}, delayMs);
 	};
-	// Active cadence while a task is active, the outbox is pending, or a gate-enabled worker lacks an eligible assignment.
-	// An eligible assignment implies an active task, so the worker clause together with the first reduces to `workerGateEnabled`.
-	const nextPollDelay = (activeCore: TaskCore | undefined): number => activeCore !== undefined && (workerGateEnabled || activeCore.hasPendingWork()) ? ACTIVE_POLL_MS : IDLE_POLL_MS;
+	// Prompt-free workers poll at active cadence even when the inbox is empty.
+	const nextPollDelay = (activeCore: TaskCore | undefined): number => activeCore !== undefined && (taskWorker || activeCore.hasPendingWork()) ? ACTIVE_POLL_MS : IDLE_POLL_MS;
 	const startBackgroundRefresh = (context: AgentTaskRuntimeContext, epoch: number): void => {
 		inboxContext = context;
 		scheduleBackgroundRefresh(epoch, IDLE_POLL_MS);
@@ -324,13 +297,6 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 		const pending = (async (): Promise<void> => {
 			const recoveryEpoch = ++lifecycleEpoch;
 			const activeTasks = activeCore?.listTasks().filter((task) => task.status === "active") ?? [];
-			if (workerGateEnabled && activeCore) {
-				const lostAssignments = activeTasks.filter((task) => sameEndpoint(task.target, activeCore.endpoint));
-				if (lostAssignments.length > 0) {
-					const ids = lostAssignments.slice(0, LOST_ASSIGNMENT_MAX_IDS).map(({ taskId }) => JSON.stringify(taskId.length > LOST_ASSIGNMENT_ID_MAX_CHARS ? `${taskId.slice(0, LOST_ASSIGNMENT_ID_MAX_CHARS)}…` : taskId));
-					lostWorkerAssignmentDiagnostic = `${RELAY_STATE_LOST_CODE}; lost assignment IDs (at most ${LOST_ASSIGNMENT_MAX_IDS}, IDs truncated at ${LOST_ASSIGNMENT_ID_MAX_CHARS} chars): ${ids.join(", ")}${lostAssignments.length > ids.length ? "; additional IDs omitted" : ""}. The remote outcome is unknown. ${RELAY_LOSS_RECOVERY_GUIDANCE}`;
-				}
-			}
 			inboxContext = undefined;
 			cancelBackgroundRefresh();
 			await ownedLoader.close();
@@ -344,7 +310,6 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 				}, { triggerTurn: false });
 			}
 			pendingRelayLossCount = (pendingRelayLossCount ?? 0) + activeTasks.length;
-			closingTaskIds.clear();
 			try {
 				await ownedLoader.start();
 				if (recoveryEpoch !== lifecycleEpoch) return;
@@ -394,35 +359,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 		}
 	};
 
-	const toolCall: AgentTaskLifecycle["tool_call"] = async (event, context) => {
-		if (!workerGateEnabled || PRE_ASSIGNMENT_TOOLS.has(event.toolName)) return undefined;
-		if (COORDINATOR_ONLY_TASK_TOOLS.has(event.toolName)) return { block: true, reason: WORKER_COORDINATION_FORBIDDEN_CODE };
-		try {
-			const activeCore = await configuredCore(context.signal);
-			const assignments = assignedWorkerTasks(activeCore, taskEntryEvidence(context.sessionManager));
-			const taskId = inputTaskId(event.input);
-			if (event.toolName === "agent_task_done") {
-				const assigned = taskId === undefined ? undefined : assignments.find((task) => task.taskId === taskId);
-				if (assigned === undefined || (!eligibleWorkerTask(assigned, closingTaskIds) && assigned.terminalDelivery.state === "not_submitted" && !closingTaskIds.has(assigned.taskId))) {
-					return workerAssignmentDenial();
-				}
-				closingTaskIds.add(assigned.taskId);
-				return undefined;
-			}
-			if (event.toolName === "agent_task_message") {
-				const assigned = taskId === undefined ? undefined : assignments.find((task) => task.taskId === taskId);
-				return assigned !== undefined && eligibleWorkerTask(assigned, closingTaskIds) ? undefined : workerAssignmentDenial();
-			}
-			if (assignments.some((task) => eligibleWorkerTask(task, closingTaskIds))) return undefined;
-		} catch {
-			// Authorization evidence unavailable or malformed: fail closed with the stable public reason.
-		}
-		return workerAssignmentDenial();
-	};
-
-	const lifecycle: AgentTaskLifecycle = { tool_call: toolCall, async session_start(_event, context) {
-		closingTaskIds.clear();
-		lostWorkerAssignmentDiagnostic = undefined;
+	const lifecycle: AgentTaskLifecycle = { async session_start(_event, context) {
 		const epoch = ++lifecycleEpoch;
 		await ownedLoader?.start();
 		if (epoch !== lifecycleEpoch) return;
@@ -439,8 +376,6 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 	}, async turn_end() {
 		void requestRefresh();
 	}, async session_shutdown() {
-		closingTaskIds.clear();
-		lostWorkerAssignmentDiagnostic = undefined;
 		lifecycleEpoch += 1;
 		cancelBackgroundRefresh();
 		inboxContext = undefined;
@@ -462,7 +397,9 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 		name: "agent_task_send", label: "Send Agent Task", description: "Create a task in this endpoint's RAM and submit its assignment; restart loses active state.", parameters: SendParams,
 		async execute(_id, params, signal) {
 			try {
-				const sent = await (await configuredCore(signal)).createTask({ target: params.to, task: params.task, timeoutMs: params.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS }, signal);
+				const activeCore = await configuredCore(signal);
+				if (sameEndpoint(activeCore.endpoint, params.to)) throw new TaskProtocolError("TASK_TARGET_SELF", "cannot send a task to this endpoint", { retryable: false });
+				const sent = await activeCore.createTask({ target: params.to, task: params.task, timeoutMs: params.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS }, signal);
 				void requestRefresh();
 				return toolResult(sent, `## task accepted\n- task: \`${sent.taskId}\`\n- target: \`${params.to.relay}/${params.to.id}\`\n- delivery: relay acceptance only`);
 			} catch (error) { return taskError(error); }
@@ -577,7 +514,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 			} catch (error) { return taskError(error); }
 		},
 	}));
-	return { lifecycle, tools, workerGateEnabled };
+	return { lifecycle, tools };
 }
 
 export function createSingleFlightInboxRefresh<TValue>(refresh: (signal?: AbortSignal) => Promise<TValue>): (signal?: AbortSignal) => Promise<TValue> {
@@ -773,29 +710,6 @@ function messagePage(task: TaskSnapshot, after: string | undefined, limit: numbe
 	};
 }
 
-/** Session evidence is memoized; tasks are read fresh on every call so the gate follows current task state. */
-function assignedWorkerTasks(core: TaskCore, evidence: TaskEntryEvidence): readonly TaskSnapshot[] {
-	const assignments: TaskSnapshot[] = [];
-	for (const [taskId, eventIds] of evidence.incorporated) {
-		const task = core.getTask(taskId);
-		if (!task || !sameEndpoint(task.target, core.endpoint)) continue;
-		if (task.events.some((event) => eventIds.has(event.eventId) && ASSIGNMENT_EVENTS.has(event.type) && sameEndpoint(event.target, core.endpoint) && sameEndpoint(event.source, task.origin))) assignments.push(task);
-	}
-	return assignments;
-}
-
-function eligibleWorkerTask(task: TaskSnapshot, closingTaskIds: ReadonlySet<string>): boolean {
-	return task.status === "active" && task.terminalDelivery.state === "not_submitted" && !closingTaskIds.has(task.taskId);
-}
-
 function sameEndpoint(left: TaskEndpoint, right: TaskEndpoint): boolean {
 	return left.relay === right.relay && left.id === right.id;
-}
-
-function inputTaskId(input: unknown): string | undefined {
-	return isRecord(input) && typeof input.taskId === "string" ? input.taskId : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
 }

@@ -14,16 +14,8 @@ export const SKILL_COPY = join(PLUGIN_ROOT, "skills", CLAUDE_PLUGIN.skill, "SKIL
  * only Node. Whitespace minification drops dependency path comments, keeping the bytes independent of the local
  * node_modules layout; identifiers and syntax stay readable for review.
  */
-export function buildClaudeBundle(): Promise<string> {
-	return bundle("server.ts");
-}
-
-/** Builds the fail-closed PreToolUse worker gate script, a separate small bundle without the task runtime. */
-export function buildWorkerGateBundle(): Promise<string> {
-	return bundle("worker-gate-hook.ts");
-}
-
-async function bundle(entry: string): Promise<string> {
+export async function buildClaudeBundle(): Promise<string> {
+	const entry = "server.ts";
 	const result = await Bun.build({
 		root: repositoryRoot,
 		entrypoints: [join(repositoryRoot, "src", "claude", entry)],
@@ -41,7 +33,6 @@ if (import.meta.main) {
 	const bundlePath = join(PLUGIN_ROOT, CLAUDE_PLUGIN.bundle);
 	mkdirSync(dirname(bundlePath), { recursive: true });
 	await Bun.write(bundlePath, await buildClaudeBundle());
-	await Bun.write(join(PLUGIN_ROOT, CLAUDE_PLUGIN.gateBundle), await buildWorkerGateBundle());
 	mkdirSync(dirname(SKILL_COPY), { recursive: true });
 	copyFileSync(SKILL_SOURCE, SKILL_COPY);
 }

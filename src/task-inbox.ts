@@ -203,8 +203,8 @@ function isPresentedToModel(core: TaskCore, event: TaskEvent, taskWorker: boolea
 	if (!task) return true;
 	if (isLocalOrigin(core, task)) return event.type !== "task.information";
 	if (!taskWorker || task.terminalDelivery.state !== "accepted") return true;
-	// Accepted closes this worker's gate, even before the canonical terminal returns. Archive
-	// earlier correspondence only; messages sequenced after a terminal remain visible.
+	// After accepted delivery, archive earlier correspondence without waking a finished worker.
+	// Messages sequenced after a terminal remain visible.
 	const first = task.events.find(e => e.eventId === event.eventId || TASK_EVENT_TYPES[e.type]?.terminal);
 	return first?.eventId !== event.eventId;
 }

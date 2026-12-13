@@ -16,31 +16,6 @@
         ]
       }
     ],
-    "PreToolUse": [
-      {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "mcp_tool",
-            "server": "plugin:wolfpack-tasks:tasks",
-            "tool": "lifecycle",
-            "input": {
-              "event": "pre_tool",
-              "session_id": "${session_id}",
-              "tool_name": "${tool_name}",
-              "agent_id": "${agent_id}"
-            },
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "if [ \"${WOLFPACK_TASK_WORKER:-}\" = 1 ]; then exec node \"${CLAUDE_PLUGIN_ROOT}/dist/worker-gate.mjs\"; fi; cat >/dev/null; exit 0",
-            "onFailure": "block",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
     "PostToolBatch": [
       {
         "hooks": [

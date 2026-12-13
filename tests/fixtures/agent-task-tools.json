@@ -1,6 +1,5 @@
 {
   "order": [
-    "on:tool_call",
     "on:session_start",
     "on:agent_end",
     "on:agent_settled",

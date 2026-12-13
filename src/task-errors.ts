@@ -43,8 +43,6 @@ export const TASK_ERRORS: Readonly<Record<string, TaskErrorSpec>> = {
 	RELAY_AUTH_REQUIRED: { class: "auth", retryable: false, message: "Wolfpack authentication required" },
 	PEER_POLICY_REQUIRED: { class: "auth", retryable: false, message: "peer relay policy does not allow this request" },
 	UNAUTHORIZED_INTENT: { class: "auth", retryable: false, message: "intent is not authorized for this task" },
-	WOLFPACK_TASK_WORKER_ASSIGNMENT_REQUIRED: { class: "auth", retryable: false, message: "worker tools require an active assignment" },
-	WOLFPACK_TASK_WORKER_COORDINATION_FORBIDDEN: { class: "auth", retryable: false, message: "workers cannot coordinate other tasks" },
 	// session lookup
 	SESSION_NOT_FOUND: { class: "state", retryable: false, message: "session not found" },
 	AMBIGUOUS_SELECTOR: { class: "state", retryable: false, message: "ambiguous session selector; use an exact session UUID" },

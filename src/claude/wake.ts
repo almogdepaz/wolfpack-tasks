@@ -1,3 +1,4 @@
+import type { CommandResult, CommandRunner } from "../wolfpack-command";
 import { CLAUDE_PLUGIN } from "./constants";
 
 /** Relay-side bound for a held delivery to reach its receiver's model; the fallback must finish well inside it. */
@@ -34,15 +35,6 @@ export interface WakeTimers {
 	/** Returns a cancel function. */
 	setTimeout(fire: () => void, ms: number): () => void;
 }
-
-export interface CommandResult {
-	readonly exitCode: number;
-	readonly stdout: string;
-	readonly stderr: string;
-}
-
-/** Runs an argv array without a shell. */
-export type CommandRunner = (argv: readonly string[], options: { readonly timeoutMs: number }) => Promise<CommandResult>;
 
 export interface WakeStatusPatch {
 	readonly wake?: WakeMode;

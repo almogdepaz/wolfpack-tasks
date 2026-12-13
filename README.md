@@ -51,7 +51,9 @@ the worker uses the pi default model from your pi settings. add `--model <provid
 
 replace `/absolute/worktree` with the directory the worker should use. this starts a prompt-free worker and returns a stable `sessionId` and a registered `taskEndpoint`. registration means the session can receive mail—not that its model has executed anything.
 
-for an existing session, use `wolfpack session status <sessionId> --json`. copy its returned `taskEndpoint` unchanged; never construct an endpoint from a session name.
+any live Pi or Claude Code session with a registered endpoint can receive a task. it does not have to be a child or a dedicated worker. resolve it with `agent_task_resolve({ session: "review" })` or use its UUID. for a Tailnet peer, add `machine`, for example `agent_task_resolve({ session: "review", machine: "laptop" })`. the tool runs `wolfpack session status`, so the CLI must be on `PATH`.
+
+keep the returned `sessionId` and copy `taskEndpoint` unchanged into `agent_task_send.to`. send never looks up the name again. if the endpoint goes stale, check the pinned UUID before assigning new work. the sender verifies and acknowledges the task; it does not acquire permission to close someone else's session. workers remain leaves: they can resolve only after assignment and cannot send.
 
 ### 3. assign work
 
@@ -76,6 +78,7 @@ continue useful work after sending. when none remains, yield the turn: structure
 
 | tool | purpose |
 | --- | --- |
+| `agent_task_resolve` | find a live session UUID and its registered task endpoint |
 | `agent_task_send` | assign work to an endpoint |
 | `agent_task_message` | send a question, answer, or progress update |
 | `agent_task_done` | worker submits its final status and result |

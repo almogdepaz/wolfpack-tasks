@@ -1,6 +1,7 @@
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 
+import { runCommand } from "./wolfpack-command";
 import { createAgentTaskRuntime, defaultCoreFactory } from "./agent-task-runtime";
 import type { AgentTaskToolResult, ConfiguredCoreFactory } from "./agent-task-runtime";
 import type { TaskCore } from "./task-core";
@@ -20,6 +21,7 @@ export type { ConfiguredCoreFactory, ConfiguredCoreLoader } from "./agent-task-r
 export function registerAgentTaskTools(pi: ExtensionAPI, core: TaskCore | undefined = undefined, createCore: ConfiguredCoreFactory = defaultCoreFactory): void {
 	// Delegate at call time: hosts and tests may replace these methods after registration.
 	const { lifecycle, tools } = createAgentTaskRuntime({
+		sessionId: process.env.WOLFPACK_SESSION_ID, sessionName: process.env.WOLFPACK_SESSION_NAME, runCommand,
 		sendMessage(message, options) { pi.sendMessage(message, options); },
 		appendEntry(customType, data) { pi.appendEntry(customType, data); },
 	}, core, createCore);

@@ -45,6 +45,7 @@ test("WOLFPACK_TASK_WORKER=1 workers fail closed before assignment while exact o
 	expect(await runTool(gate, "bash", { command: "pwd" }, [], () => { executions += 1; })).toEqual({ block: true, reason: DENIAL_CODE });
 	expect(executions).toBe(0);
 	expect(await call(gate, "future_tool", {}, [])).toEqual({ block: true, reason: DENIAL_CODE });
+	expect(await call(gate, "agent_task_resolve", { session: "peer" }, [])).toEqual({ block: true, reason: DENIAL_CODE });
 	expect(await call(gate, "agent_task_status", { taskId: "unknown" }, [])).toBeUndefined();
 	expect(await call(gate, "agent_task_wait", { taskId: "unknown" }, [])).toBeUndefined();
 	expect(await call(gate, "agent_task_inbox", {}, [])).toBeUndefined();
@@ -75,6 +76,7 @@ test("assigned workers cannot call coordinator-only task tools", async () => {
 	const assignment = assignmentEntry(fixture.worker, taskId);
 	const gate = registerGate(fixture.worker, "1");
 
+	expect(await call(gate, "agent_task_resolve", { session: "peer" }, [assignment])).toBeUndefined();
 	for (const [toolName, input] of [
 		["agent_task_send", { to: WORKER, task: "delegate recursively" }],
 		["agent_task_cancel", { taskId }],

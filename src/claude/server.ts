@@ -1,18 +1,7 @@
-import { execFile } from "node:child_process";
 import { createInterface } from "node:readline";
 
 import { createClaudeTaskServer } from "./mcp-server";
-import type { CommandRunner } from "./wake";
-
-/** Runs an argv array without a shell. A non-zero exit is a result, not an error: callers read stdout either way. */
-const runCommand: CommandRunner = (argv, options) => new Promise((resolve, reject) => {
-	const [file, ...args] = argv;
-	if (!file) { reject(new Error("empty command")); return; }
-	execFile(file, args, { timeout: options.timeoutMs, maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true }, (error, stdout, stderr) => {
-		if (error && typeof error.code !== "number") { reject(error); return; }
-		resolve({ exitCode: error ? Number(error.code) : 0, stdout, stderr });
-	});
-});
+import { runCommand } from "../wolfpack-command";
 
 // Stdout carries only JSON-RPC. Route stray console output from any bundled code to stderr.
 console.log = console.info = console.debug = (...values: unknown[]) => console.error(...values);

@@ -12,6 +12,14 @@ The default extension requires a compatible Wolfpack server using the existing w
 
 Set `WOLFPACK_SESSION_NAME` for each Pi process. `WOLFPACK_PORT` defaults to `18790`; `WOLFPACK_SESSION_NAME` resolves the active Pi process to its relay endpoint. Read `taskEndpoint` from structured session creation/status and pass its opaque `{ relay, id }` unchanged. Never derive it from a name, terminal output or broker ID.
 
+### resolve a target
+
+Any live Pi or Claude Code session with a registered endpoint can receive a task, regardless of session lineage. Call `agent_task_resolve` with `{ "session": "<name-or-UUID>" }` and optional `"machine": "<short-name-or-FQDN>"`. Both adapters run `wolfpack [--machine <machine>] session status <session> --json` without a shell, with a 20-second deadline and a 64 KiB limit per output stream. Remote lookup requires the CLI's qualified peer route. A terminal without a task adapter is not a task endpoint.
+
+The result is `{ sessionId, taskEndpoint: { relay, id } }`. Keep the UUID for verification and pass only the exact `taskEndpoint` as `agent_task_send.to`. Resolution does not reserve a session, send a task or grant cleanup rights. Send never resolves a reusable name. If registration changes, inspect the original UUID and any existing task before deciding whether to send again. The task origin owns the terminal ACK, not necessarily the spawning coordinator.
+
+Lookup rejects absent (`SESSION_NOT_FOUND`), exited (`SESSION_DEAD`), ambiguous (`AMBIGUOUS_SELECTOR`), unregistered (`TARGET_NOT_REGISTERED`), stale or unqualified (`TASK_ENDPOINT_STALE`) and self (`TASK_TARGET_SELF`) targets. A failed CLI or unavailable status returns `SESSION_LOOKUP_FAILED`. Workers may resolve only with an eligible assignment; they cannot delegate.
+
 ### minimal valid v2 send envelope
 
 ```json

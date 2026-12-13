@@ -7,7 +7,8 @@ import { readClaudeEnvironment } from "./environment";
 import { isJsonRpcError, isRecord, JSON_RPC_ERROR, parseJsonRpc } from "./json-rpc";
 import type { JsonRpcError, JsonRpcId, JsonRpcMessage, JsonRpcRequest } from "./json-rpc";
 import { NOTIFY_PARENT_TOOL } from "./notify-parent";
-import type { CommandRunner, WakeTimers, WakeTiming } from "./wake";
+import type { CommandRunner } from "../wolfpack-command";
+import type { WakeTimers, WakeTiming } from "./wake";
 
 export const SERVER_VERSION = "0.3.6";
 

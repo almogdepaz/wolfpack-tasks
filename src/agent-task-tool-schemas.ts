@@ -9,6 +9,10 @@ export const MIN_TASK_TIMEOUT_MS = 1_000;
 export const MAX_TASK_TIMEOUT_MS = 86_400_000;
 export const SUMMARY_MAX_CHARS = 1_200;
 
+export const ResolveParams = Type.Object({
+	session: Type.String({ minLength: 1, maxLength: 100, description: "Wolfpack session name or UUID" }),
+	machine: Type.Optional(Type.String({ minLength: 1, maxLength: 253, description: "Tailnet machine short name or full hostname" })),
+});
 const EndpointParams = Type.Object({
 	relay: Type.String({ minLength: 1, description: "relay identifier" }),
 	id: Type.String({ minLength: 1, description: "opaque endpoint identifier" }),

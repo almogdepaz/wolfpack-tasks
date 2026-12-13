@@ -1,7 +1,8 @@
 import type { Static, TSchema } from "typebox";
 
 import { abortableSleep } from "./abortable-sleep";
-import { DoneParams, InboxParams, MessageParams, SendParams, STATUS_MESSAGE_PAGE_DEFAULT, STATUS_MESSAGE_PAGE_MAX, STATUS_MESSAGE_PAGE_MAX_UNITS, StatusParams, TaskIdParams, WaitParams } from "./agent-task-tool-schemas";
+import { DoneParams, InboxParams, MessageParams, ResolveParams, SendParams, STATUS_MESSAGE_PAGE_DEFAULT, STATUS_MESSAGE_PAGE_MAX, STATUS_MESSAGE_PAGE_MAX_UNITS, StatusParams, TaskIdParams, WaitParams } from "./agent-task-tool-schemas";
+import { resolveTaskEndpoint, type SessionLookupHost } from "./task-resolve";
 import { createTaskWorkScope } from "./task-work-scope";
 import { taskWorkerModeEnabled, WORKER_GATE_DENIAL_CODE } from "./task-worker-mode";
 import { deliverTaskInbox, taskEntryEvidence, type TaskEntryEvidence } from "./task-inbox";
@@ -35,7 +36,7 @@ export { WORKER_GATE_DENIAL_CODE };
 export const WORKER_COORDINATION_FORBIDDEN_CODE = "WOLFPACK_TASK_WORKER_COORDINATION_FORBIDDEN";
 
 /** Host operations the runtime needs: insert a model-visible message (optionally waking the model) and append a custom history entry. */
-export interface AgentTaskHost {
+export interface AgentTaskHost extends SessionLookupHost {
 	sendMessage(
 		message: { readonly customType: string; readonly content: string; readonly display: boolean; readonly details: unknown },
 		options: { readonly triggerTurn: false } | { readonly triggerTurn: true; readonly deliverAs: "followUp" },
@@ -448,6 +449,15 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 	} };
 
 	const tools: AgentTaskToolDefinition[] = [];
+	tools.push(defineTool({
+		name: "agent_task_resolve", label: "Resolve Task Endpoint", description: "Resolve another live Wolfpack session by name or UUID. Pass the returned taskEndpoint unchanged to agent_task_send.to.", parameters: ResolveParams,
+		async execute(_id, params, signal) {
+			try {
+				const target = await resolveTaskEndpoint(host, params, signal);
+				return toolResult(target, JSON.stringify(target));
+			} catch (error) { return taskError(error); }
+		},
+	}));
 	tools.push(defineTool({
 		name: "agent_task_send", label: "Send Agent Task", description: "Create a task in this endpoint's RAM and submit its assignment; restart loses active state.", parameters: SendParams,
 		async execute(_id, params, signal) {

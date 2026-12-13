@@ -6,6 +6,7 @@
     "on:agent_settled",
     "on:turn_end",
     "on:session_shutdown",
+    "tool:agent_task_resolve",
     "tool:agent_task_send",
     "tool:agent_task_status",
     "tool:agent_task_wait",
@@ -16,6 +17,30 @@
     "tool:agent_task_done"
   ],
   "tools": {
+    "agent_task_resolve": {
+      "label": "Resolve Task Endpoint",
+      "description": "Resolve another live Wolfpack session by name or UUID. Pass the returned taskEndpoint unchanged to agent_task_send.to.",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "session"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Wolfpack session name or UUID"
+          },
+          "machine": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "Tailnet machine short name or full hostname"
+          }
+        }
+      }
+    },
     "agent_task_send": {
       "label": "Send Agent Task",
       "description": "Create a task in this endpoint's RAM and submit its assignment; restart loses active state.",

@@ -14,7 +14,8 @@ import { validateToolArguments } from "./validation";
 import { createWakeController } from "./wake";
 import { listenWorkerGate, WORKER_GATE_ANSWER_WAIT_MS } from "./worker-gate";
 import type { WorkerGateAnswer, WorkerGateListener } from "./worker-gate";
-import type { CommandRunner, WakeController, WakeTimers, WakeTiming } from "./wake";
+import type { CommandRunner } from "../wolfpack-command";
+import type { WakeController, WakeTimers, WakeTiming } from "./wake";
 
 export interface McpToolResult {
 	readonly content: readonly { readonly type: "text"; readonly text: string }[];
@@ -98,6 +99,7 @@ export function createClaudeTaskAdapter(options: ClaudeTaskAdapterOptions): Clau
 
 	// Pi entry shapes, so the shared evidence index (incorporation, wakes, records) reads them unchanged.
 	const host: AgentTaskHost = {
+		sessionId: environment.sessionId, sessionName: environment.sessionName, runCommand: options.runCommand,
 		sendMessage(message, delivery) {
 			entries.push({ type: "custom_message", customType: message.customType, content: message.content, display: message.display, details: message.details });
 			if (delivery.triggerTurn) requestPointer(message.details);

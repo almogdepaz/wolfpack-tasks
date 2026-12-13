@@ -10,7 +10,7 @@ import { NOTIFY_PARENT_TOOL } from "./notify-parent";
 import type { CommandRunner } from "../wolfpack-command";
 import type { WakeTimers, WakeTiming } from "./wake";
 
-export const SERVER_VERSION = "0.3.6";
+export const SERVER_VERSION = "0.4.0";
 
 export const SERVER_INSTRUCTIONS = [
 	"Wolfpack task delegation tools (agent_task_*), the same tools and semantics as the pi extension.",

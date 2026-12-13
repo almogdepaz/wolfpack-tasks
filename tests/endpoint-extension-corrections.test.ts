@@ -29,6 +29,7 @@ test("default extension uses the configured Wolfpack relay adapter rather than a
 test("returns structured relay metadata and the persisted task id after assignment delivery fails", async () => {
 	const tools: Record<string, Tool> = {};
 	const core = {
+		endpoint: { relay: "wolfpack-pi-tasks-v2", id: "origin" },
 		async createTask(): Promise<never> {
 			throw new TaskProtocolError("TARGET_NOT_REGISTERED", "target is inactive", { retryable: false, details: { taskId: "persisted-task" } });
 		},
@@ -1092,7 +1093,10 @@ for (const hasActiveTask of [true, false]) test.each(["RELAY_RESET", "RELAY_REBI
 		const historical = await tools.agent_task_status!.execute("status", { taskId: "active-task" }, new AbortController().signal, undefined, context);
 		expect((historical.details as { readonly error: { readonly code: string } }).error.code).toBe("UNKNOWN_TASK");
 
-		const sent = await tools.agent_task_send!.execute("fresh", { to: freshCore.endpoint, task: "new work" }, new AbortController().signal, undefined, context);
+		const self = await tools.agent_task_send!.execute("self", { to: freshCore.endpoint, task: "self" }, new AbortController().signal, undefined, context);
+		expect(self.details).toMatchObject({ error: { code: "TASK_TARGET_SELF" } });
+		expect(freshCreates).toBe(0);
+		const sent = await tools.agent_task_send!.execute("fresh", { to: { relay: freshCore.endpoint.relay, id: "peer" }, task: "new work" }, new AbortController().signal, undefined, context);
 		expect(sent.details).toEqual({ taskId: "fresh-task" });
 		expect(freshCreates).toBe(1);
 

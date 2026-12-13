@@ -59,14 +59,13 @@ test.skipIf(!wolfpack)("normal extension starts, polls, closes, reopens and auto
     const prior = registrations.at(-1)!;
     expect(prior.caller).toBe("fixture-extension"); expect(statuses.at(-1)).toBeUndefined();
     expect(existsSync(join(process.env.HOME!, ".pi", "tasks"))).toBe(false);
-    const result = await tools.agent_task_send.execute("test", { to: prior.endpoint, task: "historical self task", timeoutMs: 60_000 }, undefined);
-    expect(result.details.taskId).toBeString();
+    const self = await tools.agent_task_send.execute("test", { to: prior.endpoint, task: "self", timeoutMs: 60_000 }, undefined);
+    expect(self.details.error.code).toBe("TASK_TARGET_SELF");
+    peerCore = await createConfiguredTaskCore({ sessionName: "fixture-peer", baseUrl: server.url.origin });
+    const historicalTask = await peerCore.createTask({ target: prior.endpoint, task: "historical assignment", timeoutMs: 60_000 });
     await events.agent_settled!({}, context);
     expect(messages.length).toBeGreaterThan(0);
     expect(frames.some(frame => frame.operation === "acknowledge")).toBe(true);
-    // A self-task can reduce intents locally and miss a dropped method receiver.
-    // Use a distinct configured endpoint so the parent must process a wire intent.
-    peerCore = await createConfiguredTaskCore({ sessionName: "fixture-peer", baseUrl: server.url.origin });
     const remote = await tools.agent_task_send.execute("peer-task", { to: peerCore.endpoint, task: "exercise wire intent ACK through the owned core receiver", timeoutMs: 60_000 }, undefined);
     expect(remote.isError).not.toBe(true);
     await peerCore.receive();
@@ -75,7 +74,6 @@ test.skipIf(!wolfpack)("normal extension starts, polls, closes, reopens and auto
     expect(statuses.at(-1)).toBeUndefined();
     await peerCore.receive();
     expect(peerCore.getTask(remote.details.taskId)?.status).toBe("completed");
-    await peerCore.close();
     await events.session_shutdown!({}, context);
     const calls = frames.length;
     await events.agent_end!({}, context); await events.agent_settled!({}, context);
@@ -83,9 +81,9 @@ test.skipIf(!wolfpack)("normal extension starts, polls, closes, reopens and auto
     await events.session_start!({}, context);
     const resetEndpoint = registrations.at(-1).endpoint;
     expect(resetEndpoint).not.toEqual(prior.endpoint);
-    expect(messages.some(message => message.details?.taskId === result.details.taskId)).toBe(true);
-    const lost = await tools.agent_task_send.execute("lost-task", { to: resetEndpoint, task: "active when relay resets", timeoutMs: 60_000 }, undefined);
-    expect(lost.isError).not.toBe(true);
+    expect(messages.some(message => message.details?.taskId === historicalTask.taskId)).toBe(true);
+    const lost = await tools.agent_task_send.execute("lost-task", { to: peerCore.endpoint, task: "active when relay resets", timeoutMs: 60_000 }, undefined);
+    expect(lost.details.taskId).toBeString();
     // Drain the send-triggered refresh before replacing the worker. Otherwise
     // it can start recovery during shutdown, before the explicit refresh below.
     await events.agent_settled!({}, context);
@@ -98,7 +96,7 @@ test.skipIf(!wolfpack)("normal extension starts, polls, closes, reopens and auto
     expect(notifications.at(-1)).toContain("automatically bound a fresh endpoint");
     expect(statuses.at(-1)).toBeUndefined();
     expect(existsSync(join(process.env.HOME!, ".pi", "tasks"))).toBe(false);
-    const historical = await tools.agent_task_message.execute("old", { taskId: result.details.taskId, type: "information", message: "must not adopt" }, undefined);
+    const historical = await tools.agent_task_message.execute("old", { taskId: historicalTask.taskId, type: "information", message: "must not adopt" }, undefined);
     expect(historical.details.error.code).toBe("UNKNOWN_TASK");
     expect(statuses.at(-1)).toBeUndefined();
   } finally {

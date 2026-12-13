@@ -32,7 +32,7 @@ const WAIT_BACKOFF_MAX_MS = 2_000;
 const PRE_ASSIGNMENT_TOOLS = new Set(["agent_task_inbox", "agent_task_status", "agent_task_wait"]);
 const COORDINATOR_ONLY_TASK_TOOLS = new Set(["agent_task_send", "agent_task_cancel", "agent_task_ack"]);
 export { WORKER_GATE_DENIAL_CODE };
-export const WORKER_COORDINATION_FORBIDDEN_CODE = "PI_TASK_WORKER_COORDINATION_FORBIDDEN";
+export const WORKER_COORDINATION_FORBIDDEN_CODE = "WOLFPACK_TASK_WORKER_COORDINATION_FORBIDDEN";
 
 /** Host operations the runtime needs: insert a model-visible message (optionally waking the model) and append a custom history entry. */
 export interface AgentTaskHost {
@@ -93,7 +93,7 @@ export interface AgentTaskRuntime {
 	readonly lifecycle: AgentTaskLifecycle;
 	/** Tools in registration order. */
 	readonly tools: readonly AgentTaskToolDefinition[];
-	/** True when `PI_TASK_WORKER=1` or `WOLFPACK_TASK_WORKER=1` activated the worker gate. */
+	/** True when `WOLFPACK_TASK_WORKER=1` activated the worker gate. */
 	readonly workerGateEnabled: boolean;
 }
 

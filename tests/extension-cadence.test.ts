@@ -174,8 +174,8 @@ test("concurrent refresh requests coalesce into one trailing refresh and never o
 
 test("a gate-enabled worker without an eligible assignment polls every ACTIVE_POLL_MS", async () => {
 	jest.useFakeTimers();
-	const previous = process.env.PI_TASK_WORKER;
-	process.env.PI_TASK_WORKER = "1";
+	const previous = process.env.WOLFPACK_TASK_WORKER;
+	process.env.WOLFPACK_TASK_WORKER = "1";
 	let h: ReturnType<typeof harness> | undefined;
 	try {
 		h = harness();
@@ -184,7 +184,7 @@ test("a gate-enabled worker without an eligible assignment polls every ACTIVE_PO
 		jest.advanceTimersByTime(ACTIVE_POLL_MS); await settle();
 		expect(h.receives()).toBe(afterStart + 1);
 	} finally {
-		if (previous === undefined) delete process.env.PI_TASK_WORKER; else process.env.PI_TASK_WORKER = previous;
+		if (previous === undefined) delete process.env.WOLFPACK_TASK_WORKER; else process.env.WOLFPACK_TASK_WORKER = previous;
 		await h?.close();
 	}
 });

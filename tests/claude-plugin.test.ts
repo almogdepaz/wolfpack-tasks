@@ -21,7 +21,7 @@ const commandHooks = () => {
 // Claude Code runs a shell-form hook as `/bin/sh -c <command>` and exports CLAUDE_PLUGIN_ROOT; it does not substitute the
 // string. Outside worker sessions the guard drains the input without starting node: a hook that exits before reading its
 // input fails with EPIPE, which onFailure: "block" turns into a blocked tool call.
-const WORKER_GATE_HOOK_COMMAND = 'if [ "${WOLFPACK_TASK_WORKER:-}" = 1 ] || [ "${PI_TASK_WORKER:-}" = 1 ]; then exec node "${CLAUDE_PLUGIN_ROOT}/dist/worker-gate.mjs"; fi; cat >/dev/null; exit 0';
+const WORKER_GATE_HOOK_COMMAND = 'if [ "${WOLFPACK_TASK_WORKER:-}" = 1 ]; then exec node "${CLAUDE_PLUGIN_ROOT}/dist/worker-gate.mjs"; fi; cat >/dev/null; exit 0';
 const bundlePath = join(PLUGIN_ROOT, CLAUDE_PLUGIN.bundle);
 const gateBundlePath = join(PLUGIN_ROOT, CLAUDE_PLUGIN.gateBundle);
 
@@ -110,7 +110,7 @@ const node = Bun.which("node");
 describe("bundle under node", () => {
 	test.skipIf(!node)("without wolfpack identity it answers MCP, refuses tools, and writes nothing to stderr", async () => {
 		const env: Record<string, string> = {};
-		for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !key.startsWith("WOLFPACK_") && key !== "PI_TASK_WORKER") env[key] = value;
+		for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !key.startsWith("WOLFPACK_")) env[key] = value;
 		const child = Bun.spawn([node!, bundlePath], { stdin: "pipe", stdout: "pipe", stderr: "pipe", env });
 		const requests = [
 			{ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "claude-code", version: "test" } } },
@@ -135,7 +135,7 @@ describe("bundle under node", () => {
 describe("worker gate bundle under node", () => {
 	const baseEnv = (): Record<string, string> => {
 		const env: Record<string, string> = {};
-		for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !key.startsWith("WOLFPACK_") && key !== "PI_TASK_WORKER") env[key] = value;
+		for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !key.startsWith("WOLFPACK_")) env[key] = value;
 		return env;
 	};
 	const run = async (env: Record<string, string>, stdin: string) => {
@@ -157,7 +157,7 @@ describe("worker gate bundle under node", () => {
 		const result = await run(workerEnv(shortTempDir()), bash);
 		expect(result.exitCode).toBe(2);
 		expect(result.stdout).toBe("");
-		expect(result.stderr).toStartWith("PI_TASK_WORKER_ASSIGNMENT_REQUIRED");
+		expect(result.stderr).toStartWith("WOLFPACK_TASK_WORKER_ASSIGNMENT_REQUIRED");
 	}, 15_000);
 
 	test.skipIf(!node)("a worker session whose running task server authorizes exits 0; own tools need no server", async () => {
@@ -190,7 +190,7 @@ describe("worker gate bundle under node", () => {
 		await killed.exited;
 		const result = await run(workerEnv(stateDir), bash);
 		expect(result.exitCode).toBe(2);
-		expect(result.stderr).toStartWith("PI_TASK_WORKER_ASSIGNMENT_REQUIRED");
+		expect(result.stderr).toStartWith("WOLFPACK_TASK_WORKER_ASSIGNMENT_REQUIRED");
 		expect(result.stderr).toContain("connection refused");
 	}, 15_000);
 });
@@ -213,7 +213,7 @@ child.on("close", (code) => process.stdout.write(JSON.stringify({ code, stdout, 
 describe("worker gate hook command under /bin/sh", () => {
 	const baseEnv = (): Record<string, string> => {
 		const env: Record<string, string> = {};
-		for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !key.startsWith("WOLFPACK_") && key !== "PI_TASK_WORKER" && key !== "CLAUDE_PLUGIN_ROOT") env[key] = value;
+		for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !key.startsWith("WOLFPACK_") && key !== "CLAUDE_PLUGIN_ROOT") env[key] = value;
 		return env;
 	};
 	// No node on this PATH: a guard that started node would exit 127 instead of 0.
@@ -233,17 +233,17 @@ describe("worker gate hook command under /bin/sh", () => {
 		expect(await run({ ...baseEnv(), ...withoutNode, ...pluginRoot })).toEqual({ code: 0, stdout: "", stderr: "", stdinError: null });
 		expect(await run({ ...baseEnv(), ...withoutNode })).toEqual({ code: 0, stdout: "", stderr: "", stdinError: null });
 		for (const value of ["0", "true", "1 ", ""]) {
-			expect(await run({ ...baseEnv(), ...withoutNode, ...pluginRoot, WOLFPACK_TASK_WORKER: value, PI_TASK_WORKER: value })).toEqual({ code: 0, stdout: "", stderr: "", stdinError: null });
+			expect(await run({ ...baseEnv(), ...withoutNode, ...pluginRoot, WOLFPACK_TASK_WORKER: value })).toEqual({ code: 0, stdout: "", stderr: "", stdinError: null });
 		}
 	}, 30_000);
 
-	test.skipIf(!node)("either worker variable set to 1 runs the gate script, which denies without gate state", async () => {
-		for (const variable of ["WOLFPACK_TASK_WORKER", "PI_TASK_WORKER"]) {
-			const result = await run({ ...baseEnv(), ...pluginRoot, ...identity(mkdtempSync(join(tmpdir(), "wolfpack-gate-"))), [variable]: "1" }, 200, "Bash");
-			expect(result.code).toBe(2);
-			expect(result.stdout).toBe("");
-			expect(result.stderr).toStartWith("PI_TASK_WORKER_ASSIGNMENT_REQUIRED");
-		}
+	test.skipIf(!node)("only WOLFPACK_TASK_WORKER=1 runs the gate and denies without gate state", async () => {
+		const env = { ...baseEnv(), ...pluginRoot, ...identity(mkdtempSync(join(tmpdir(), "wolfpack-gate-"))) };
+		expect((await run({ ...env, ["PI_" + "TASK_WORKER"]: "1" }, 200, "Bash")).code).toBe(0);
+		const result = await run({ ...env, WOLFPACK_TASK_WORKER: "1" }, 200, "Bash");
+		expect(result.code).toBe(2);
+		expect(result.stdout).toBe("");
+		expect(result.stderr).toStartWith("WOLFPACK_TASK_WORKER_ASSIGNMENT_REQUIRED");
 	}, 30_000);
 
 	test.skipIf(!node)("in a worker session a missing node or plugin root fails the hook instead of allowing", async () => {

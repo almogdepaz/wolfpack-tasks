@@ -27,12 +27,12 @@ function countedSession(prefix: number) {
 }
 
 function workerGate(core: TaskCore): Gate {
-	const previous = process.env.PI_TASK_WORKER;
-	process.env.PI_TASK_WORKER = "1";
+	const previous = process.env.WOLFPACK_TASK_WORKER;
+	process.env.WOLFPACK_TASK_WORKER = "1";
 	let gate: Gate | undefined;
 	try {
 		registerAgentTaskTools({ on(event: string, handler: unknown) { if (event === "tool_call") gate = handler as Gate; }, registerTool() { undefined; } } as unknown as ExtensionAPI, core);
-	} finally { if (previous === undefined) delete process.env.PI_TASK_WORKER; else process.env.PI_TASK_WORKER = previous; }
+	} finally { if (previous === undefined) delete process.env.WOLFPACK_TASK_WORKER; else process.env.WOLFPACK_TASK_WORKER = previous; }
 	return gate!;
 }
 

@@ -142,8 +142,8 @@ describe("v2-only package", () => {
 			expect(document).toContain("wolfpack kill <stable-session-id> --json");
 			expect(document).toContain("wolfpack list --json");
 			expect(document).toContain("Never use `wolfpack session send`, `/exit`, or `/quit` for cleanup");
-			expect(document).toContain("`PI_TASK_WORKER=1` sessions are leaf roles");
-			expect(document).toContain("PI_TASK_WORKER_COORDINATION_FORBIDDEN");
+			expect(document).toContain("`WOLFPACK_TASK_WORKER=1` sessions are leaf roles");
+			expect(document).toContain("WOLFPACK_TASK_WORKER_COORDINATION_FORBIDDEN");
 			expect(document).toContain("Generic role-orchestration guidance applies only to non-worker coordinators.");
 		}
 		expect(readme).toContain("Endpoint assignments require terminal completion and one `agent_task_ack`");

@@ -32,8 +32,8 @@ async function fixture(taskIds: readonly string[], rebindUnavailable = false) {
 	const context = { isIdle: () => true, hasPendingMessages: () => false, sessionManager: { getEntries: () => entries }, ui: {
 		setStatus() {}, notify() {}, theme: { fg: (_color: string, text: string) => text },
 	} };
-	const previous = process.env.PI_TASK_WORKER;
-	process.env.PI_TASK_WORKER = "1";
+	const previous = process.env.WOLFPACK_TASK_WORKER;
+	process.env.WOLFPACK_TASK_WORKER = "1";
 	try {
 		registerAgentTaskTools({
 			on: (name: string, handler: (...args: any[]) => any) => { events[name] = handler; }, registerTool() {},
@@ -49,7 +49,7 @@ async function fixture(taskIds: readonly string[], rebindUnavailable = false) {
 			return { ...fresh, async close() { freshStore.close(); } };
 		});
 	} finally {
-		if (previous === undefined) delete process.env.PI_TASK_WORKER; else process.env.PI_TASK_WORKER = previous;
+		if (previous === undefined) delete process.env.WOLFPACK_TASK_WORKER; else process.env.WOLFPACK_TASK_WORKER = previous;
 	}
 	await events.session_start!({}, context);
 	return {

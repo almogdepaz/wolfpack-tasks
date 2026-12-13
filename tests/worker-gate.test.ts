@@ -29,14 +29,14 @@ type ToolCallHandler = (event: { readonly toolName: string; readonly toolCallId:
 const ORIGIN = { relay: "memory", id: "origin" } as const;
 const WORKER = { relay: "memory", id: "worker" } as const;
 const DENIAL_CODE = WORKER_GATE_DENIAL_CODE;
-const COORDINATION_DENIAL_CODE = "PI_TASK_WORKER_COORDINATION_FORBIDDEN";
+const COORDINATION_DENIAL_CODE = "WOLFPACK_TASK_WORKER_COORDINATION_FORBIDDEN";
 const temporaryDirectories: string[] = [];
 
 afterEach(() => {
 	for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-test("activated workers fail closed before assignment while exact opt-out sessions remain unchanged", async () => {
+test("WOLFPACK_TASK_WORKER=1 workers fail closed before assignment while exact opt-out sessions remain unchanged", async () => {
 	const relay = createInMemoryTaskRelay("memory");
 	const worker = createTaskCore({ endpoint: WORKER, relay, store: createTaskStore(), ids: sequence("worker") });
 	const gate = registerGate(worker, "1");
@@ -55,15 +55,18 @@ test("activated workers fail closed before assignment while exact opt-out sessio
 	expect(await call(ordinaryGate, "bash", { command: "pwd" }, [])).toBeUndefined();
 });
 
-test("WOLFPACK_TASK_WORKER=1 activates the same worker gate as PI_TASK_WORKER=1", async () => {
+test("the retired Pi flag alone does not activate the worker gate", async () => {
 	const relay = createInMemoryTaskRelay("memory");
 	const worker = createTaskCore({ endpoint: WORKER, relay, store: createTaskStore(), ids: sequence("worker") });
-	const neutralGate = registerGate(worker, undefined, "1");
-	expect(await call(neutralGate, "bash", { command: "pwd" }, [])).toEqual({ block: true, reason: DENIAL_CODE });
-	expect(await call(neutralGate, "agent_task_send", {}, [])).toEqual({ block: true, reason: COORDINATION_DENIAL_CODE });
-	expect(await call(neutralGate, "agent_task_inbox", {}, [])).toBeUndefined();
-	const inactiveGate = registerGate(worker, undefined, "true");
-	expect(await call(inactiveGate, "bash", { command: "pwd" }, [])).toBeUndefined();
+	const retiredFlag = "PI_" + "TASK_WORKER";
+	const previous = process.env[retiredFlag];
+	try {
+		process.env[retiredFlag] = "1";
+		expect(await call(registerGate(worker, undefined), "bash", {}, [])).toBeUndefined();
+	} finally {
+		if (previous === undefined) delete process.env[retiredFlag];
+		else process.env[retiredFlag] = previous;
+	}
 });
 
 test("assigned workers cannot call coordinator-only task tools", async () => {
@@ -222,13 +225,10 @@ test("terminal preflight closes only its assigned task and permits only idempote
 	expect(await call(gate, "bash", { command: "pwd" }, [firstAssignment, secondAssignment])).toEqual({ block: true, reason: DENIAL_CODE });
 });
 
-function registerGate(core: TaskCore, workerMode: string | undefined, neutralWorkerMode?: string): ToolCallHandler {
-	const previous = process.env.PI_TASK_WORKER;
-	const previousNeutral = process.env.WOLFPACK_TASK_WORKER;
-	if (workerMode === undefined) delete process.env.PI_TASK_WORKER;
-	else process.env.PI_TASK_WORKER = workerMode;
-	if (neutralWorkerMode === undefined) delete process.env.WOLFPACK_TASK_WORKER;
-	else process.env.WOLFPACK_TASK_WORKER = neutralWorkerMode;
+function registerGate(core: TaskCore, workerMode: string | undefined): ToolCallHandler {
+	const previous = process.env.WOLFPACK_TASK_WORKER;
+	if (workerMode === undefined) delete process.env.WOLFPACK_TASK_WORKER;
+	else process.env.WOLFPACK_TASK_WORKER = workerMode;
 	let handler: ToolCallHandler | undefined;
 	try {
 		registerAgentTaskTools({
@@ -238,10 +238,8 @@ function registerGate(core: TaskCore, workerMode: string | undefined, neutralWor
 			registerTool(): void { undefined; },
 		} as unknown as ExtensionAPI, core);
 	} finally {
-		if (previous === undefined) delete process.env.PI_TASK_WORKER;
-		else process.env.PI_TASK_WORKER = previous;
-		if (previousNeutral === undefined) delete process.env.WOLFPACK_TASK_WORKER;
-		else process.env.WOLFPACK_TASK_WORKER = previousNeutral;
+		if (previous === undefined) delete process.env.WOLFPACK_TASK_WORKER;
+		else process.env.WOLFPACK_TASK_WORKER = previous;
 	}
 	if (handler === undefined) throw new Error("expected the worker tool gate to register");
 	return handler;

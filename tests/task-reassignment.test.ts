@@ -59,13 +59,13 @@ async function refresh(core: TaskCore, ui: ReturnType<typeof session>) {
 type GateHandler = (event: { readonly toolName: string; readonly toolCallId: string; readonly input: unknown }, context: { readonly sessionManager: { readonly getEntries: () => readonly unknown[] } }) => Promise<unknown>;
 
 function workerGate(core: TaskCore): GateHandler {
-	const previous = process.env.PI_TASK_WORKER;
-	process.env.PI_TASK_WORKER = "1";
+	const previous = process.env.WOLFPACK_TASK_WORKER;
+	process.env.WOLFPACK_TASK_WORKER = "1";
 	let handler: GateHandler | undefined;
 	try {
 		registerAgentTaskTools({ on(event: string, candidate: unknown) { if (event === "tool_call") handler = candidate as GateHandler; }, registerTool() { undefined; } } as unknown as ExtensionAPI, core);
 	} finally {
-		if (previous === undefined) delete process.env.PI_TASK_WORKER; else process.env.PI_TASK_WORKER = previous;
+		if (previous === undefined) delete process.env.WOLFPACK_TASK_WORKER; else process.env.WOLFPACK_TASK_WORKER = previous;
 	}
 	return handler!;
 }

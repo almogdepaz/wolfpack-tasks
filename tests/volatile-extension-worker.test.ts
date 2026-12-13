@@ -28,7 +28,7 @@ test.skipIf(!wolfpack)("normal extension starts, polls, closes, reopens and auto
   expect(execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: wolfpack, encoding: "utf8" }).trim()).toBe("");
   const { WorkerRelayGateway } = await import(join(wolfpack!, "src/task-relay/worker-client.ts"));
   const root = mkdtempSync(join(tmpdir(), "tasks-extension-worker-"));
-  const previous = { HOME: process.env.HOME, WOLFPACK_SESSION_NAME: process.env.WOLFPACK_SESSION_NAME, WOLFPACK_PORT: process.env.WOLFPACK_PORT, PI_TASK_WORKER: process.env.PI_TASK_WORKER };
+  const previous = { HOME: process.env.HOME, WOLFPACK_SESSION_NAME: process.env.WOLFPACK_SESSION_NAME, WOLFPACK_PORT: process.env.WOLFPACK_PORT, WOLFPACK_TASK_WORKER: process.env.WOLFPACK_TASK_WORKER };
   const makeWorker = () => new WorkerRelayGateway({ profile: "volatile-v1", root: join(root, "relay"),
     inspectSession: async (selector: string) => ({ ok: true, session: selector, sessionId: selector, projectPath: root, harness: "pi", alive: true }) });
   let worker = makeWorker();
@@ -53,7 +53,7 @@ test.skipIf(!wolfpack)("normal extension starts, polls, closes, reopens and auto
   } as unknown as ExtensionAPI;
   try {
     await worker.initialize();
-    process.env.WOLFPACK_PORT = String(server.port); process.env.WOLFPACK_SESSION_NAME = "fixture-extension"; delete process.env.PI_TASK_WORKER;
+    process.env.WOLFPACK_PORT = String(server.port); process.env.WOLFPACK_SESSION_NAME = "fixture-extension"; delete process.env.WOLFPACK_TASK_WORKER;
     piTasks(api);
     await events.session_start!({}, context);
     const prior = registrations.at(-1)!;

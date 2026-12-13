@@ -97,7 +97,7 @@ async function startAuthorizingServer(path: string) {
 test.each([
 	["no worker variable", identity("/state")],
 	["a worker variable without wolfpack identity", { WOLFPACK_TASK_WORKER: "1" }],
-	["a worker variable other than 1", { ...identity("/state"), PI_TASK_WORKER: "true" }],
+	["a worker variable other than 1", { ...identity("/state"), WOLFPACK_TASK_WORKER: "true" }],
 ])("outside a wolfpack worker session the hook allows silently: %s", async (_name, env) => {
 	expect(await decide(env, { stdin: "not json" })).toEqual({ exitCode: 0, stderr: "", read: false });
 });
@@ -184,7 +184,6 @@ test("the task server's authorized answer allows; its unauthorized answer denies
 	let answer: WorkerGateAnswer = AUTHORIZED;
 	expect(await serve(env, () => answer)).toBeDefined();
 	expect(await decide(env)).toEqual({ exitCode: 0, stderr: "", read: true });
-	expect(await decide({ ...identity(env.WOLFPACK_DIR!), PI_TASK_WORKER: "1" })).toMatchObject({ exitCode: 0 });
 
 	answer = { authorized: false, reason: `${WORKER_GATE_DENIAL_CODE}: RELAY_STATE_LOST; ${"x".repeat(20_000)}` };
 	const denied = await decide(env);

@@ -43,8 +43,13 @@ export const TASK_ERRORS: Readonly<Record<string, TaskErrorSpec>> = {
 	RELAY_AUTH_REQUIRED: { class: "auth", retryable: false, message: "Wolfpack authentication required" },
 	PEER_POLICY_REQUIRED: { class: "auth", retryable: false, message: "peer relay policy does not allow this request" },
 	UNAUTHORIZED_INTENT: { class: "auth", retryable: false, message: "intent is not authorized for this task" },
-	PI_TASK_WORKER_ASSIGNMENT_REQUIRED: { class: "auth", retryable: false, message: "worker tools require an active assignment" },
-	PI_TASK_WORKER_COORDINATION_FORBIDDEN: { class: "auth", retryable: false, message: "workers cannot coordinate other tasks" },
+	// session lookup
+	SESSION_NOT_FOUND: { class: "state", retryable: false, message: "session not found" },
+	AMBIGUOUS_SELECTOR: { class: "state", retryable: false, message: "ambiguous session selector; use an exact session UUID" },
+	SESSION_DEAD: { class: "state", retryable: false, message: "session has exited" },
+	TASK_ENDPOINT_STALE: { class: "state", retryable: false, message: "session or endpoint changed, expired or could not be verified" },
+	TASK_TARGET_SELF: { class: "state", retryable: false, message: "select a session other than the caller" },
+	SESSION_LOOKUP_FAILED: { class: "transport", retryable: true, message: "Wolfpack session status unavailable or malformed" },
 	// relay and task state
 	RELAY_RESET: { class: "state", retryable: false, resetsBinding: true, relayLoss: true, message: "relay lifetime was reset" },
 	RELAY_REBIND_REQUIRED: { class: "state", retryable: false, relayLoss: true, message: "relay binding must be replaced" },

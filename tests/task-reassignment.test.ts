@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerAgentTaskTools, WORKER_GATE_DENIAL_CODE } from "../src/extension";
 import { createInMemoryTaskRelay, type InMemoryTaskRelay } from "../src/in-memory-task-relay";
 import { createTaskCore, type TaskCore } from "../src/task-core";
 import { deliverTaskInbox, type TaskEventDetails } from "../src/task-inbox";
@@ -56,20 +54,6 @@ async function refresh(core: TaskCore, ui: ReturnType<typeof session>) {
 	return deliverTaskInbox(ui.pi, core, ui.context, work.signal, work);
 }
 
-type GateHandler = (event: { readonly toolName: string; readonly toolCallId: string; readonly input: unknown }, context: { readonly sessionManager: { readonly getEntries: () => readonly unknown[] } }) => Promise<unknown>;
-
-function workerGate(core: TaskCore): GateHandler {
-	const previous = process.env.PI_TASK_WORKER;
-	process.env.PI_TASK_WORKER = "1";
-	let handler: GateHandler | undefined;
-	try {
-		registerAgentTaskTools({ on(event: string, candidate: unknown) { if (event === "tool_call") handler = candidate as GateHandler; }, registerTool() { undefined; } } as unknown as ExtensionAPI, core);
-	} finally {
-		if (previous === undefined) delete process.env.PI_TASK_WORKER; else process.env.PI_TASK_WORKER = previous;
-	}
-	return handler!;
-}
-
 /** Origin assigns to `worker`, they exchange a question and answer, then `worker` is replaced by `successor`. */
 async function lostAssignment() {
 	const base = createInMemoryTaskRelay("memory"), net = replaceable(base);
@@ -90,13 +74,11 @@ async function lostAssignment() {
 	return { base, net, parent, child, next, taskId, firstUi, stores: [originStore, workerStore, successorStore], close() { for (const store of [originStore, workerStore, successorStore]) store.close(); } };
 }
 
-test("a lost target's task is reassigned to the resolved successor with its history, and the successor's gate opens through the normal assignment path", async () => {
+test("a lost target's task is reassigned to the resolved successor with its history and a single assignment wake", async () => {
 	const fixture = await lostAssignment();
 	try {
 		const { parent, next, taskId } = fixture;
-		const gate = workerGate(next);
 		const ui = session();
-		expect(await gate({ toolName: "bash", toolCallId: "call", input: {} }, { sessionManager: { getEntries: () => ui.entries } })).toEqual({ block: true, reason: WORKER_GATE_DENIAL_CODE });
 
 		// The origin learns the loss from a blocked send to the current target.
 		await expect(parent.submitIntent({ taskId, type: "task.information", payload: { message: "still there?" } })).rejects.toMatchObject({ code: "TARGET_NOT_REGISTERED" });
@@ -116,10 +98,6 @@ test("a lost target's task is reassigned to the resolved successor with its hist
 		expect(carried.status).toBe("active");
 		expect(carried.events.map(event => event.type)).toEqual(["task.created", "task.question", "task.answer", "task.information", "task.reassigned"]);
 		expect(carried.events.map(event => event.eventId)).toEqual(originTask.events.filter(event => event.type !== "task.delivery_receipt").map(event => event.eventId));
-
-		expect(await gate({ toolName: "bash", toolCallId: "call", input: {} }, { sessionManager: { getEntries: () => ui.entries } })).toBeUndefined();
-		// The original assignment evidence of the lost endpoint does not open the successor's gate.
-		expect(await gate({ toolName: "bash", toolCallId: "call", input: {} }, { sessionManager: { getEntries: () => fixture.firstUi.entries } })).toEqual({ block: true, reason: WORKER_GATE_DENIAL_CODE });
 
 		// The successor's receipt and completion are accepted by the origin as the current target's.
 		await parent.receive();

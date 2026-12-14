@@ -47,10 +47,11 @@ test("pi: default status omits message history from text and details but keeps l
 	expect(text(status)).not.toContain("which branch?");
 	expect(text(status)).toContain("- messages: 3");
 	expect(status.details).not.toHaveProperty("events");
+	expect(status.details).not.toHaveProperty("task");
 	expect(status.details).not.toHaveProperty("messages");
 	expect(JSON.stringify(status.details)).not.toContain("progress one");
 	expect(status.details).toMatchObject({
-		taskId: f.taskId, status: "active", task: "assigned work", messageCount: 3,
+		taskId: f.taskId, status: "active", messageCount: 3,
 		origin: f.origin.endpoint, target: f.worker.endpoint,
 		terminalDelivery: { state: "not_submitted" },
 		deliveryEvidence: { receiverReceipt: expect.any(String), modelExecution: "not_evidenced" },

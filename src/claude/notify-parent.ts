@@ -39,9 +39,9 @@ export interface NotifyParentResult {
 	readonly isError?: true;
 }
 
-/** Listed and callable only for a session that has a parent and is not a task worker. */
-export function notifyParentAvailable(environment: ReadyEnvironment, worker: boolean): boolean {
-	return environment.parentSessionId !== undefined && !worker;
+/** Interactive reports require a parent session, independent of task assignments. */
+export function notifyParentAvailable(environment: ReadyEnvironment): boolean {
+	return environment.parentSessionId !== undefined;
 }
 
 export async function notifyParent(args: unknown, options: {

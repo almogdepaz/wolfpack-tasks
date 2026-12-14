@@ -2,7 +2,7 @@ import { TaskProtocolError } from "./task-protocol";
 import type { RelayEnvelope, TaskEndpoint } from "./task-protocol";
 
 export const WOLFPACK_TASK_RELAY_ID = "wolfpack-pi-tasks-v2";
-const PEER = new RegExp(`^${WOLFPACK_TASK_RELAY_ID}:peer:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`, "i");
+export const PEER = new RegExp(`^${WOLFPACK_TASK_RELAY_ID}:peer:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`, "i");
 
 /**
  * Project only protocol-defined references from the sender's local namespace

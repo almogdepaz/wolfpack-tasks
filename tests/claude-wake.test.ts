@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 
 import { CLAUDE_PLUGIN } from "../src/claude/constants";
 import { createWakeController, DEFAULT_WAKE_TIMING, RELAY_WAKE_DEADLINE_MS } from "../src/claude/wake";
-import type { CommandResult, WakeStatusPatch } from "../src/claude/wake";
+import type { CommandResult } from "../src/wolfpack-command";
+import type { WakeStatusPatch } from "../src/claude/wake";
 import { virtualTime } from "./virtual-time";
 
 const SESSION_ID = "0b6f3a52-6a39-4c55-9a0e-1c2d3e4f5a6b";

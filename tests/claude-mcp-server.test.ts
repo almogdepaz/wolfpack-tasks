@@ -88,7 +88,6 @@ describe("without wolfpack identity", () => {
 			expect(result.isError).toBe(true);
 			expect(result.content[0]?.text).toContain("not a wolfpack session");
 		}
-		expect(await harness.hook({ event: "pre_tool", tool_name: "Bash" })).toBe("");
 		expect(await harness.hook({ event: "stop" })).toBe("");
 		await harness.server.shutdown();
 		expect(harness.notifications()).toEqual([]);

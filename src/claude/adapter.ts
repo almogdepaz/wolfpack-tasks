@@ -56,6 +56,8 @@ export interface ClaudeTaskAdapter {
 	shutdown(): Promise<void>;
 }
 
+interface InboxMessage { readonly text: string; readonly delivered: string }
+
 const INBOX_TOOL = "agent_task_inbox";
 /** Events the plugin's hooks/hooks.json sends to the lifecycle tool. */
 export const LIFECYCLE_HOOK_EVENTS = Object.freeze(["prompt", "tool_batch", "stop", "stop_failure"] as const);
@@ -68,12 +70,12 @@ export function createClaudeTaskAdapter(options: ClaudeTaskAdapterOptions): Clau
 	const entries: unknown[] = [];
 	const sessionManager = { getEntries: (): readonly unknown[] => entries };
 	/** Model-visible messages inserted since the last inbox result. */
-	const pendingMessages: string[] = [];
+	const pendingMessages: InboxMessage[] = [];
 	/**
 	 * Non-triggering records (relay-loss notes) inserted outside a presentation. They wait for the next inbox
 	 * result, request no pointer, and never count as pending, so they cannot hold back later triggering mail.
 	 */
-	const deferredMessages: string[] = [];
+	const deferredMessages: InboxMessage[] = [];
 	const notes: string[] = [];
 	let presenting = false;
 	let lastIntake: readonly TaskInboxItem[] = [];
@@ -96,11 +98,10 @@ export function createClaudeTaskAdapter(options: ClaudeTaskAdapterOptions): Clau
 	// Pi entry shapes, so the shared evidence index (incorporation, wakes, records) reads them unchanged.
 	const host: AgentTaskHost = {
 		sessionId: environment.sessionId, sessionName: environment.sessionName, runCommand: options.runCommand,
-		sendMessage(message, delivery) {
+		sendMessage(message, delivery, deliveryText = message.content) {
 			entries.push({ type: "custom_message", customType: message.customType, content: message.content, display: message.display, details: message.details });
 			if (delivery.triggerTurn) requestPointer(message.details);
-			else if (presenting) pendingMessages.push(message.content);
-			else deferredMessages.push(message.content);
+			else (presenting ? pendingMessages : deferredMessages).push({ text: message.content, delivered: deliveryText });
 		},
 		appendEntry(customType, data) { entries.push({ type: "custom", customType, data }); },
 	};
@@ -165,7 +166,7 @@ export function createClaudeTaskAdapter(options: ClaudeTaskAdapterOptions): Clau
 				// A refresh already in flight may have held the pointed mail before presentation began; one more pass presents it.
 				if (pointed && pendingMessages.length === 0 && !signal.aborted) result = await tool.execute("inbox", params as never, signal, undefined, context);
 				const delivered = [...deferredMessages.splice(0), ...pendingMessages.splice(0)];
-				const noted = notes.splice(0);
+				const noted = notes.splice(0).map(text => ({ text, delivered: text }));
 				return mcpResult(result, [...delivered, ...noted], true);
 			} finally {
 				presenting = false;
@@ -268,7 +269,7 @@ function listing(runtime: AgentTaskRuntime, active: boolean, notify: boolean): M
 	return tools;
 }
 
-function mcpResult(result: AgentTaskToolResult, delivered: readonly string[], inbox = false): McpToolResult {
+function mcpResult(result: AgentTaskToolResult, mail: readonly InboxMessage[], inbox = false): McpToolResult {
 	const details = isRecord(result.details) ? result.details : { value: result.details };
 	// Inbox summaries must not duplicate full event histories; agent_task_status details omit the history too.
 	const structured = inbox && Array.isArray(details.tasks)
@@ -276,8 +277,8 @@ function mcpResult(result: AgentTaskToolResult, delivered: readonly string[], in
 		: details;
 	const isError = isRecord(details.error);
 	return {
-		content: [...delivered, ...result.content.map((part) => part.text)].map((text) => ({ type: "text" as const, text })),
-		structuredContent: delivered.length > 0 ? { ...structured, delivered } : structured,
+		content: [...mail.map(message => message.text), ...result.content.map((part) => part.text)].map((text) => ({ type: "text" as const, text })),
+		structuredContent: mail.length > 0 ? { ...structured, delivered: mail.map(message => message.delivered) } : structured,
 		...(isError && { isError: true as const }),
 	};
 }

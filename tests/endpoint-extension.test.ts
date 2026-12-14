@@ -63,7 +63,7 @@ test("registers endpoint-owned tools with only relay-qualified opaque targets", 
 	expect(core.getTask("parent-1")?.events.at(-1)?.type).toBe("task.information");
 });
 
-test("status and inbox expose an active assignment only to its receiver", async () => {
+test("inbox and explicit receiver status show assignment text only after insertion", async () => {
 	const relay = createInMemoryTaskRelay("memory");
 	const origin = createTaskCore({ endpoint: { relay: "memory", id: "parent" }, relay, store: createTaskStore(), ids: sequence("parent") });
 	const receiver = createTaskCore({ endpoint: { relay: "memory", id: "child" }, relay, store: createTaskStore(), ids: sequence("child") });
@@ -80,7 +80,7 @@ test("status and inbox expose an active assignment only to its receiver", async 
 	const receiverEntries: unknown[] = [];
 	const receiverContext = { sessionManager: { getEntries: (): readonly unknown[] => receiverEntries } };
 
-	const preInsertionStatus = await receiverTools.agent_task_status!.execute("call", { taskId: created.taskId }, signal, undefined, receiverContext);
+	const preInsertionStatus = await receiverTools.agent_task_status!.execute("call", { taskId: created.taskId, includeTask: true }, signal, undefined, receiverContext);
 	const preInsertionInbox = await receiverTools.agent_task_inbox!.execute("call", {}, signal, undefined, receiverContext);
 	const originStatus = await originTools.agent_task_status!.execute("call", { taskId: created.taskId }, signal, undefined, {});
 	const originInbox = await originTools.agent_task_inbox!.execute("call", {}, signal, undefined, {});
@@ -94,7 +94,9 @@ test("status and inbox expose an active assignment only to its receiver", async 
 	receiverEntries.push({ type: "custom_message", customType: "pi-tasks-event", details: { taskId: created.taskId, eventId: createdEventId } });
 	const receiverStatus = await receiverTools.agent_task_status!.execute("call", { taskId: created.taskId }, signal, undefined, receiverContext);
 	const receiverInbox = await receiverTools.agent_task_inbox!.execute("call", {}, signal, undefined, receiverContext);
-	expect(receiverStatus.content[0]?.text).toContain(assignment);
+	expect(receiverStatus.content[0]?.text).not.toContain(assignment);
+	const withTask = await receiverTools.agent_task_status!.execute("call", { taskId: created.taskId, includeTask: true }, signal, undefined, receiverContext);
+	expect(withTask.content[0]?.text).toContain(assignment);
 	expect(receiverInbox.content[0]?.text).toContain(assignment);
 });
 

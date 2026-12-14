@@ -87,6 +87,10 @@ continue useful work after sending. when none remains, yield the turn: structure
 | `agent_task_cancel` | parent cancels its task |
 | `agent_task_wait` | explicitly block for a terminal result when requested |
 
+by default, `agent_task_inbox` lists active tasks and terminal tasks you originated but have not acknowledged. `agent_task_inbox({ all: true })` shows the entire endpoint lifetime. filtering never hides newly delivered mail. `agent_task_status({ taskId })` omits the assignment; pass `includeTask: true` to read it.
+
+a `HINT:` line suggests the next action for assignments, questions, terminal results at the origin, or hidden history. hints are text only, not task events or evidence.
+
 workers report changed source paths in `result.changedFiles`. artifact declarations point to files for the parent to inspect; they do **not** transfer file contents.
 
 when finished with a session you created, run `wolfpack kill <sessionId> --json`, then verify that exact ID is absent from `wolfpack list --json`.
@@ -106,7 +110,7 @@ task results remain separate terminal indications, and parent verification is st
 
 at the task origin, worker `task.information` (progress) is inspection-only: Pi archives it as a `pi-tasks-event-record`, and the origin reads it on demand with `agent_task_status` message pages (`messageLimit`, `messagesAfter`). it creates no follow-up or channel pointer. worker questions, terminal outcomes, and timeouts still wake the parent; origin information and answers wake the active worker. once the relay accepts that worker’s terminal intent, earlier queued answers and information for that task are archived without a wake. this does not confirm the canonical outcome. messages sequenced after a canonical terminal remain visible.
 
-a relay reset or rebind, or a harness restart, loses child events that were received but not yet shown. the server keeps its own record: `wolfpack agent inbox --json`.
+a relay reset or rebind, or a harness restart, loses child events that were received but not yet shown. the server keeps its own record: `wolfpack agent inbox --json`. with default SQLite storage, the newest 100 entries per parent and the `agent wait` cursor survive server restarts.
 
 a manual or interactive claude code child reports to its parent with the `agent_notify_parent` tool, which replaces `wolfpack agent notify-parent` for claude sessions. before relying on an interactive child for an unattended report, verify that the child can discover `mcp__plugin_wolfpack-tasks_tasks__agent_notify_parent` in the intended project. if not, agree on a manual check-in. task workers report through `agent_task_message` and `agent_task_done` instead.
 

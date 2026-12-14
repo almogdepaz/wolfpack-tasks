@@ -95,6 +95,10 @@
             "type": "string",
             "minLength": 1
           },
+          "includeTask": {
+            "type": "boolean",
+            "description": "include the assignment text (omitted by default)"
+          },
           "messagesAfter": {
             "type": "string",
             "minLength": 1,
@@ -132,10 +136,15 @@
     },
     "agent_task_inbox": {
       "label": "Task Inbox",
-      "description": "Read local task records after processing relay deliveries without acknowledging task lifecycle.",
+      "description": "Process deliveries and list active tasks and unacknowledged terminal tasks you originated. This does not acknowledge tasks.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "all": {
+            "type": "boolean",
+            "description": "list all tasks in this endpoint lifetime, including history"
+          }
+        }
       }
     },
     "agent_task_message": {

@@ -34,6 +34,8 @@ export interface AgentTaskHost extends SessionLookupHost {
 	sendMessage(
 		message: { readonly customType: string; readonly content: string; readonly display: boolean; readonly details: unknown },
 		options: { readonly triggerTurn: false } | { readonly triggerTurn: true; readonly deliverAs: "followUp" },
+		/** Original delivery for structured output, without model-only hints. */
+		deliveryText?: string,
 	): void;
 	appendEntry(customType: string, data: unknown): void;
 }
@@ -219,7 +221,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 		let inboxOutboxError: unknown;
 		try {
 			inboxOutboxError = await deliverTaskInbox({
-				sendMessage(message, options) { if (isCurrent()) host.sendMessage(message, options); },
+				sendMessage(message, options, deliveryText) { if (isCurrent()) host.sendMessage(message, options, deliveryText); },
 				appendEntry(customType, data) { if (isCurrent()) host.appendEntry(customType, data); },
 			}, guardedCore, {
 				taskWorker,
@@ -419,10 +421,14 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 				if (paging && !isOrigin) return taskError(new TaskProtocolError("TASK_MESSAGES_ORIGIN_ONLY", `task messages are paged by the task origin; the receiver reads them in task mail: ${task.taskId}`, { retryable: false }));
 				const page = paging ? messagePage(task, params.messagesAfter, params.messageLimit ?? STATUS_MESSAGE_PAGE_DEFAULT) : undefined;
 				const deliveryEvidence = taskDeliveryEvidence(task);
-				const details = statusDetails(task);
+				const details = statusDetails(task, params.includeTask === true);
+				let assignment = "";
+				if (params.includeTask === true) {
+					assignment = isOrigin || task.status !== "active" ? assignmentText(task) : receiverAssignment(activeCore, task, context);
+				}
 				const countText = isOrigin && details.messageCount > 0 ? `\n- messages: ${details.messageCount} (page with messageLimit and messagesAfter)` : "";
 				return toolResult({ ...details, deliveryEvidence, ...(page && { messages: page.details }) },
-					`## task status\n- task: \`${task.taskId}\`\n- status: ${task.status}${receiverAssignment(activeCore, task, context)}${deliveryEvidenceText(deliveryEvidence)}${countText}${page?.text ?? ""}`);
+					`## task status\n- task: \`${task.taskId}\`\n- status: ${task.status}${assignment}${deliveryEvidenceText(deliveryEvidence)}${countText}${page?.text ?? ""}`);
 			} catch (error) { return taskError(error); }
 		},
 	}));
@@ -447,13 +453,16 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 		},
 	}));
 	tools.push(defineTool({
-		name: "agent_task_inbox", label: "Task Inbox", description: "Read local task records after processing relay deliveries without acknowledging task lifecycle.", parameters: InboxParams,
-		async execute(_id, _params, signal, _onUpdate, context) {
+		name: "agent_task_inbox", label: "Task Inbox", description: "Process deliveries and list active tasks and unacknowledged terminal tasks you originated. This does not acknowledge tasks.", parameters: InboxParams,
+		async execute(_id, params, signal, _onUpdate, context) {
 			try {
 				await refreshInbox(signal);
 				const activeCore = await configuredCore(signal);
-				const tasks = activeCore.listTasks();
-				return toolResult({ tasks }, `## task inbox\n${tasks.map((task) => `- \`${task.taskId}\`: ${task.status}${receiverAssignment(activeCore, task, context)}`).join("\n") || "- empty"}`);
+				const records = activeCore.listTasks();
+				const tasks = params.all === true ? records : records.filter(task => task.status === "active"
+					|| (sameEndpoint(task.origin, activeCore.endpoint) && !task.events.some(event => event.type === "task.parent_acknowledged")));
+				const hint = tasks.length < records.length ? "\nHINT: use all: true to show the full inbox history." : "";
+				return toolResult({ tasks }, `## task inbox\n${tasks.map((task) => `- \`${task.taskId}\`: ${task.status}${receiverAssignment(activeCore, task, context)}`).join("\n") || "- empty"}${hint}`);
 			} catch (error) { return taskError(error); }
 		},
 	}));
@@ -661,14 +670,18 @@ function receiverAssignment(core: TaskCore, task: TaskSnapshot, context: Pick<Ag
 	if (task.status !== "active" || sameEndpoint(task.origin, core.endpoint) || !sameEndpoint(task.target, core.endpoint)) return "";
 	const incorporated = taskEntryEvidence(context.sessionManager).incorporated.get(task.taskId);
 	if (!task.events.some((event) => ASSIGNMENT_EVENTS.has(event.type) && sameEndpoint(event.target, core.endpoint) && incorporated?.has(event.eventId) === true)) return "";
+	return assignmentText(task);
+}
+
+function assignmentText(task: TaskSnapshot): string {
 	return `\n\n## task assignment\n${task.task}`;
 }
 
 /** Status details: lifecycle and delivery fields plus the canonical terminal event, never the event history. */
-function statusDetails(task: TaskSnapshot) {
-	const { events, ...record } = task;
+function statusDetails(task: TaskSnapshot, includeTask: boolean) {
+	const { events, task: assignment, ...record } = task;
 	const terminalEvent = events.find((event) => TASK_EVENT_TYPES[event.type]?.terminal === true && event.type === `task.${task.status}`);
-	return { ...record, messageCount: events.filter(isTaskMessage).length, ...(terminalEvent && { terminal: terminalEvent }) };
+	return { ...record, ...(includeTask && { task: assignment }), messageCount: events.filter(isTaskMessage).length, ...(terminalEvent && { terminal: terminalEvent }) };
 }
 
 function isTaskMessage(event: TaskEvent): boolean {

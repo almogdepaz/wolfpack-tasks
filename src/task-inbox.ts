@@ -20,6 +20,7 @@ interface InboxPi {
 	sendMessage(
 		message: { readonly customType: string; readonly content: string; readonly display: boolean; readonly details: TaskEventDetails },
 		options: { readonly triggerTurn: false } | { readonly triggerTurn: true; readonly deliverAs: "followUp" },
+		deliveryText?: string,
 	): void;
 	appendEntry(customType: string, data: { readonly cursor: string } | TaskEventDetails): void;
 }
@@ -136,12 +137,14 @@ async function presentEvent(pi: InboxPi, core: TaskCore, context: InboxContext, 
 	const incorporated = () => taskEntryEvidence(context.sessionManager).incorporated.get(event.taskId)?.has(event.eventId) === true;
 	if (!incorporated()) {
 		if (!context.isIdle()) { await recordReceiver(); return false; }
+		const deliveryText = renderTaskEvent(event);
+		const hint = deliveryHint(core, event);
 		pi.sendMessage({
 			customType: TASK_EVENT_CUSTOM_TYPE,
-			content: renderTaskEvent(event),
+			content: hint ? `${deliveryText}\n\nHINT: ${hint}` : deliveryText,
 			display: true,
 			details: { ...eventDetails, event },
-		}, { triggerTurn: false });
+		}, { triggerTurn: false }, deliveryText);
 		if (!incorporated()) {
 			await recordReceiver();
 			if (receipts) await recordDeliveryEvidence(core, eventDetails, { stage: TaskDeliveryStage.piInsertion, state: TaskDeliveryEvidenceState.blocked, retryable: true }, receipts);
@@ -216,9 +219,20 @@ function isLocalOrigin(core: TaskCore, task: TaskSnapshot): boolean {
 function hasAcknowledgedLocalOriginTerminal(core: TaskCore, event: TaskEvent): boolean {
 	if (TASK_EVENT_TYPES[event.type]?.terminal !== true) return false;
 	const task = core.getTask(event.taskId);
-	if (!task || !isLocalOrigin(core, task)) return false;
+	return !!task && isLocalOrigin(core, task) && acknowledgedAfter(task, event);
+}
+
+function acknowledgedAfter(task: TaskSnapshot, event: TaskEvent): boolean {
 	const terminalIndex = task.events.findIndex((candidate) => candidate.eventId === event.eventId && candidate.type === event.type);
 	return terminalIndex >= 0 && task.events.slice(terminalIndex + 1).some((candidate) => candidate.type === "task.parent_acknowledged");
+}
+
+function deliveryHint(core: TaskCore, event: TaskEvent): string | undefined {
+	if (event.type === "task.created" || event.type === "task.reassigned") return "report with agent_task_message; finish with one agent_task_done.";
+	if (event.type === "task.question") return 'reply with agent_task_message, type "answer".';
+	if (!TASK_EVENT_TYPES[event.type]?.terminal) return;
+	const task = core.getTask(event.taskId);
+	if (task && isLocalOrigin(core, task) && !acknowledgedAfter(task, event)) return "verify the outcome, then call agent_task_ack({ taskId }).";
 }
 
 function renderTaskEvent(event: TaskEvent): string {

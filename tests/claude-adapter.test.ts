@@ -115,7 +115,9 @@ test("the inbox stays compact with long task histories and preserves delivered a
 	expect(inbox.isError).toBeUndefined();
 	expect(inbox.structuredContent?.delivered).toEqual(expect.arrayContaining([expect.stringContaining("active assignment must remain visible")]));
 	expect(Buffer.byteLength(JSON.stringify(inbox))).toBeLessThan(16_384);
-	expect(inbox.structuredContent?.tasks).toEqual([
+	expect(inbox.structuredContent?.tasks).toEqual([{ taskId: active, status: "active" }]);
+	const all = await harness.callTool("agent_task_inbox", { all: true });
+	expect(all.structuredContent?.tasks).toEqual([
 		...historical.map((taskId) => ({ taskId, status: "completed" })),
 		{ taskId: active, status: "active" },
 	]);

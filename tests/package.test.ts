@@ -39,7 +39,7 @@ describe("v2-only package", () => {
 			readonly keywords?: readonly string[];
 		};
 		expect(packageJson.name).toBe("@sgtbeatdown/wolfpack-tasks");
-		expect(packageJson.version).toBe("0.3.6");
+		expect(packageJson.version).toBe("0.4.0");
 		expect(packageJson.repository?.url).toBe("https://github.com/almogdepaz/wolfpack-tasks.git");
 		expect(packageJson.keywords).toContain("pi-package");
 		const readme = await readFile(readmePath, "utf8");
@@ -135,16 +135,16 @@ describe("v2-only package", () => {
 		expect(new Set(links)).toEqual(new Set(["control-api-schema.md", "task-recovery.md"]));
 	});
 
-	test("keeps role reuse, parent verification and acknowledgment, child teardown, and worker containment", async () => {
+	test("keeps role reuse, parent verification and acknowledgment, child teardown, and session-to-session delegation", async () => {
 		const [readme, skill] = await Promise.all([readUsageDocumentation(), readFile(delegationSkillPath, "utf8")]);
 		for (const document of [readme, skill]) {
 			expect(document).toContain("spawning coordinator");
 			expect(document).toContain("wolfpack kill <stable-session-id> --json");
 			expect(document).toContain("wolfpack list --json");
 			expect(document).toContain("Never use `wolfpack session send`, `/exit`, or `/quit` for cleanup");
-			expect(document).toContain("`PI_TASK_WORKER=1` sessions are leaf roles");
-			expect(document).toContain("PI_TASK_WORKER_COORDINATION_FORBIDDEN");
-			expect(document).toContain("Generic role-orchestration guidance applies only to non-worker coordinators.");
+			expect(document).toContain("with or without an active assignment");
+			expect(document).toContain("agent_task_resolve");
+			expect(document).toContain("TASK_TARGET_SELF");
 		}
 		expect(readme).toContain("Endpoint assignments require terminal completion and one `agent_task_ack`");
 		// Delegated work always uses task IDs; startup prompts are manual-only and never a fallback (plan 042).
@@ -158,7 +158,6 @@ describe("v2-only package", () => {
 			"terminal `send` is only for explicit human steering",
 			"independently verifies files, diff, tests, and artifacts",
 			"agent_task_ack({ taskId })",
-			"must not create, rotate, or close Wolfpack sessions through shell or session-control tools",
 			"while continuing work or asking for input",
 			"exactly one final `agent_task_done`",
 			"Intermediate messages remain allowed",
@@ -166,12 +165,8 @@ describe("v2-only package", () => {
 		]) expect(skill).toContain(detail);
 	});
 
-	test("documents terminal preflight and blocked-delivery invariants", async () => {
+	test("documents blocked-delivery invariants", async () => {
 		const readme = await readUsageDocumentation();
-		expect(readme).toContain("Preflighting `agent_task_done` marks that task as closing before sibling calls are preflighted.");
-		expect(readme).toContain("Ordinary tools remain blocked for a closing, pending-terminal, accepted-terminal, or `delivery_blocked` task");
-		expect(readme).toContain("idempotent `agent_task_done` retry for that same assigned task remains allowed");
-		expect(readme).toContain("Another independently active assignment can still authorize work.");
 		expect(readme).toContain("stable intent/envelope identities, origin endpoint, timestamp, and structured non-retryable relay error");
 		expect(readme).toContain("is never changed to `delivery_blocked`");
 	});

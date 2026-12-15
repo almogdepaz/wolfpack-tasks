@@ -1,3 +1,4 @@
+import type { CommandResult, CommandRunner } from "../wolfpack-command";
 import { CLAUDE_PLUGIN } from "./constants";
 
 /** Relay-side bound for a held delivery to reach its receiver's model; the fallback must finish well inside it. */
@@ -34,15 +35,6 @@ export interface WakeTimers {
 	/** Returns a cancel function. */
 	setTimeout(fire: () => void, ms: number): () => void;
 }
-
-export interface CommandResult {
-	readonly exitCode: number;
-	readonly stdout: string;
-	readonly stderr: string;
-}
-
-/** Runs an argv array without a shell. */
-export type CommandRunner = (argv: readonly string[], options: { readonly timeoutMs: number }) => Promise<CommandResult>;
 
 export interface WakeStatusPatch {
 	readonly wake?: WakeMode;
@@ -87,8 +79,8 @@ interface Outstanding {
 }
 
 /**
- * Channel pointer plus the D6 fallback. Activity comes from Claude Code hooks: UserPromptSubmit and PreToolUse mean
- * busy, Stop means idle. A fresh session starts idle because no turn has begun. The fallback never runs while busy.
+ * Channel pointer plus the D6 fallback. UserPromptSubmit and model calls to the plugin mean busy;
+ * Stop and StopFailure mean idle. A fresh session starts idle. The fallback never runs while busy.
  *
  * Failure policy: a status check has no terminal side effect, so a failed, unreadable or not-ready status (or a runner
  * error such as ENOENT) is retried for the same idle pointer up to `statusAttempts`; then the pointer is released and

@@ -1,6 +1,5 @@
 /**
- * Every Claude Code name the adapter, plugin manifests, hooks and tests agree on.
- * Hook server names follow Claude Code's `plugin:<plugin>:<server>`; tool names follow `mcp__plugin_<plugin>_<server>__<tool>`.
+ * Claude Code names shared by the adapter, plugin manifests, hooks and tests.
  */
 export const CLAUDE_PLUGIN = Object.freeze({
 	marketplace: "wolfpack-tasks",
@@ -11,14 +10,11 @@ export const CLAUDE_PLUGIN = Object.freeze({
 	serverKey: "tasks",
 	serverName: "wolfpack-tasks",
 	hookServer: "plugin:wolfpack-tasks:tasks",
-	toolPrefix: "mcp__plugin_wolfpack-tasks_tasks__",
 	/** Hook-only tool; model calls are rejected. */
 	lifecycleTool: "lifecycle",
 	skill: "wolfpack-task-delegation",
 	/** Plugin-root-relative bundle path. */
 	bundle: "dist/server.mjs",
-	/** Plugin-root-relative path of the fail-closed `PreToolUse` command hook script. */
-	gateBundle: "dist/worker-gate.mjs",
 	channelMethod: "notifications/claude/channel",
 	channelCapability: "claude/channel",
 	/** The only channel content; task payloads are returned by agent_task_inbox, never pushed. */
@@ -30,11 +26,4 @@ export const CLAUDE_PLUGIN = Object.freeze({
 	fallbackProtocolVersion: "2025-11-25",
 	/** State-directory-relative status file directory. */
 	statusDirectory: "wolfpack-tasks/claude",
-	/** The worker gate socket lives in this mode-0700 subdirectory of the status directory as `<hash>.sock`. */
-	gateSocketDirectory: "gate",
-	/** Hex characters of the session id's SHA-256 in the gate socket name. */
-	gateSocketHashChars: 16,
 });
-
-/** Claude Code harness tools a worker may use before its assignment: ToolSearch loads the deferred task tools. */
-export const HARNESS_PRE_ASSIGNMENT_TOOLS: ReadonlySet<string> = new Set(["ToolSearch"]);

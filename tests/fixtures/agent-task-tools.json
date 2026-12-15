@@ -1,11 +1,11 @@
 {
   "order": [
-    "on:tool_call",
     "on:session_start",
     "on:agent_end",
     "on:agent_settled",
     "on:turn_end",
     "on:session_shutdown",
+    "tool:agent_task_resolve",
     "tool:agent_task_send",
     "tool:agent_task_status",
     "tool:agent_task_wait",
@@ -16,6 +16,30 @@
     "tool:agent_task_done"
   ],
   "tools": {
+    "agent_task_resolve": {
+      "label": "Resolve Task Endpoint",
+      "description": "Resolve another live Wolfpack session by name or UUID. Pass the returned taskEndpoint unchanged to agent_task_send.to.",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "session"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Wolfpack session name or UUID"
+          },
+          "machine": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "Tailnet machine short name or full hostname"
+          }
+        }
+      }
+    },
     "agent_task_send": {
       "label": "Send Agent Task",
       "description": "Create a task in this endpoint's RAM and submit its assignment; restart loses active state.",
@@ -79,6 +103,10 @@
             "type": "string",
             "minLength": 1
           },
+          "includeTask": {
+            "type": "boolean",
+            "description": "include the assignment text (omitted by default)"
+          },
           "messagesAfter": {
             "type": "string",
             "minLength": 1,
@@ -116,10 +144,15 @@
     },
     "agent_task_inbox": {
       "label": "Task Inbox",
-      "description": "Read local task records after processing relay deliveries without acknowledging task lifecycle.",
+      "description": "Process deliveries and list active tasks and unacknowledged terminal tasks you originated. This does not acknowledge tasks.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "all": {
+            "type": "boolean",
+            "description": "list all tasks in this endpoint lifetime, including history"
+          }
+        }
       }
     },
     "agent_task_message": {

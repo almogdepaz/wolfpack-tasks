@@ -42,17 +42,17 @@ async function child(env: Record<string, string | undefined>, fetcher: typeof fe
 const listed = async (harness: Harness) => ((await harness.request("tools/list")) as { result: { tools: { name: string; description: string; inputSchema: unknown }[] } }).result.tools;
 const parentEnv = (overrides: Record<string, string | undefined> = {}) => wolfpackEnv({ WOLFPACK_PARENT_SESSION_ID: " parent-session-1 ", WOLFPACK_PARENT_SESSION_NAME: " lead ", ...overrides });
 
-test("agent_notify_parent is listed only for a non-worker session with a parent session id", async () => {
+test("agent_notify_parent is listed for any session with a parent session id", async () => {
 	expect((await listed(await child(wolfpackEnv()))).map(tool => tool.name)).not.toContain(TOOL);
 	const tools = await listed(await child(parentEnv()));
 	const tool = tools.find(entry => entry.name === TOOL);
 	expect(tool?.description).toContain("wolfpack agent notify-parent");
 	expect(tool?.inputSchema).toMatchObject({ type: "object", required: ["message"] });
-	const worker = await child(parentEnv(), undefined, true);
-	expect((await listed(worker)).map(entry => entry.name)).not.toContain(TOOL);
-	const refused = await worker.callTool(TOOL, { message: "done" });
-	expect(refused.isError).toBe(true);
-	expect(refused.content[0]?.text).toContain("not available");
+	const local = server(() => Response.json({ ok: true }));
+	const worker = await child(parentEnv(), local.fetcher, true);
+	expect((await listed(worker)).map(entry => entry.name)).toContain(TOOL);
+	expect((await worker.callTool(TOOL, { message: "interactive report" })).isError).toBeUndefined();
+	expect(local.calls).toHaveLength(1);
 });
 
 test("agent_notify_parent posts the CLI body to the local server with local auth and returns the server result", async () => {

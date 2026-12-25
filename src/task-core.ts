@@ -303,7 +303,7 @@ export function createTaskCore(options: TaskCoreOptions): TaskCore {
 			try {
 				await flush(signal, new Set([assignment.envelopeId]), work);
 			} catch (error) {
-				throw operationError(error, taskId);
+				throw new TaskAssignmentDeliveryError(taskId, error);
 			}
 			return { taskId };
 		},
@@ -783,6 +783,20 @@ function outboxDeliveryError(error: unknown): TaskOutboxDeliveryError {
 		return new TaskOutboxDeliveryError(error.code, error.message, { retryable: error.retryable, details: error.details });
 	}
 	return new TaskOutboxDeliveryError("TASK_ERROR", error instanceof Error ? error.message : "task delivery failed");
+}
+
+/** Inspect only this endpoint's canonical RAM events, never a delivery receipt. */
+export function hasOriginAcknowledgement(core: TaskCore, taskId: string): boolean {
+	const task = core.getTask(taskId);
+	return !!task && sameEndpoint(task.origin, core.endpoint) && task.events.some(event => event.type === "task.parent_acknowledged");
+}
+
+/** Only creation after local admission can supply this ID. Relay error details are not proof of admission. */
+export class TaskAssignmentDeliveryError extends TaskProtocolError {
+	constructor(readonly taskId: string, cause: unknown) {
+		const error = operationError(cause, taskId);
+		super(error.code, error.message, error);
+	}
 }
 
 function operationError(error: unknown, taskId: string): TaskProtocolError {

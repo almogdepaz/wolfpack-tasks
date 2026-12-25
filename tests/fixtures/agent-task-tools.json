@@ -69,6 +69,15 @@
               }
             }
           },
+          "continuation": {
+            "type": "object",
+            "required": ["id", "item"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "item": { "type": "string", "minLength": 1, "maxLength": 64 }
+            }
+          },
           "task": {
             "type": "string",
             "minLength": 1,

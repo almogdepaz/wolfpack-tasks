@@ -1,5 +1,6 @@
 import type { Static, TSchema } from "typebox";
 
+import { createTaskContinuation, type ContinuationOptions } from "./task-continuation";
 import { abortableSleep } from "./abortable-sleep";
 import { DoneParams, InboxParams, MessageParams, ResolveParams, SendParams, STATUS_MESSAGE_PAGE_DEFAULT, STATUS_MESSAGE_PAGE_MAX, STATUS_MESSAGE_PAGE_MAX_UNITS, StatusParams, TaskIdParams, WaitParams } from "./agent-task-tool-schemas";
 import { resolveTaskEndpoint, type SessionLookupHost } from "./task-resolve";
@@ -12,7 +13,7 @@ import { CHILD_EVENTS_CUSTOM_TYPE, CHILD_EVENTS_RECORD_CUSTOM_TYPE, CHILD_EVENTS
 import type { ChildEventQueue } from "./child-events";
 import { createConfiguredTaskCore } from "./configured-task-core";
 import type { OwnedTaskCore } from "./configured-task-core";
-import type { SubmitIntentInput, SubmitIntentOutcome, TaskCore } from "./task-core";
+import { hasOriginAcknowledgement, TaskAssignmentDeliveryError, type SubmitIntentInput, type SubmitIntentOutcome, type TaskCore } from "./task-core";
 import type { TaskEndpoint, TaskEvent, TaskSnapshot } from "./task-protocol";
 
 const DEFAULT_TASK_TIMEOUT_MS = 30 * 60 * 1_000;
@@ -138,7 +139,8 @@ export function createConfiguredCoreLoader(factory: ConfiguredCoreFactory): Conf
 }
 
 /** Creates the host-neutral endpoint-owned task runtime using the memory-owned Wolfpack transport by default. */
-export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | undefined = undefined, createCore: ConfiguredCoreFactory = defaultCoreFactory): AgentTaskRuntime {
+export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | undefined = undefined, createCore: ConfiguredCoreFactory = defaultCoreFactory, continuationOptions: ContinuationOptions = {}): AgentTaskRuntime {
+	const continuation = createTaskContinuation(continuationOptions);
 	let inboxContext: AgentTaskRuntimeContext | undefined;
 	let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
 	let lifecycleEpoch = 0;
@@ -233,6 +235,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 			// Task mail first. Child events received by this intake are presented even when task delivery failed.
 			if (isCurrent()) presentChildEvents(host, context, activeCore.childEvents);
 		}
+		if (isCurrent() && continuation.hasBindings()) continuation.refresh(activeCore);
 		return outboxError ?? inboxOutboxError;
 	});
 	const cancelBackgroundRefresh = (): void => {
@@ -301,6 +304,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 			const activeTasks = activeCore?.listTasks().filter((task) => task.status === "active") ?? [];
 			inboxContext = undefined;
 			cancelBackgroundRefresh();
+			continuation.clear();
 			await ownedLoader.close();
 			if (recoveryEpoch !== lifecycleEpoch) return;
 			for (const task of activeTasks) {
@@ -382,6 +386,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 		cancelBackgroundRefresh();
 		inboxContext = undefined;
 		pendingRelayLossCount = undefined;
+		continuation.clear();
 		await ownedLoader?.close();
 	} };
 
@@ -399,11 +404,28 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 		name: "agent_task_send", label: "Send Agent Task", description: "Create a task in this endpoint's RAM and submit its assignment; restart loses active state.", parameters: SendParams,
 		async execute(_id, params, signal) {
 			try {
+				const generation = continuation.generation;
 				const activeCore = await configuredCore(signal);
 				if (sameEndpoint(activeCore.endpoint, params.to)) throw new TaskProtocolError("TASK_TARGET_SELF", "cannot send a task to this endpoint", { retryable: false });
-				const sent = await activeCore.createTask({ target: params.to, task: params.task, timeoutMs: params.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS }, signal);
+				const bind = (taskId: string) => {
+					if (!params.continuation) return undefined;
+					// Never acquire a successor core to bind an admitted task.
+					if (generation !== continuation.generation) return { bound: false, error: "CONTINUATION_RETIRED" };
+					return continuation.bind(activeCore, taskId, params.continuation);
+				};
+				let sent: { taskId: string };
+				try {
+					sent = await activeCore.createTask({ target: params.to, task: params.task, timeoutMs: params.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS }, signal);
+				} catch (error) {
+					// The outbox can deliver this same assignment later without another tool call.
+					if (error instanceof TaskAssignmentDeliveryError && params.continuation) {
+						return taskError(error, { taskId: error.taskId, effect: "assignment admitted", continuation: await bind(error.taskId) });
+					}
+					throw error;
+				}
 				void requestRefresh();
-				return toolResult(sent, `## task accepted\n- task: \`${sent.taskId}\`\n- target: \`${params.to.relay}/${params.to.id}\`\n- delivery: relay acceptance only`);
+				const linked = params.continuation ? await bind(sent.taskId) : undefined;
+				return toolResult(linked ? { ...sent, continuation: linked } : sent, `## task accepted\n- task: \`${sent.taskId}\`\n- target: \`${params.to.relay}/${params.to.id}\`\n- delivery: relay acceptance only`);
 			} catch (error) { return taskError(error); }
 		},
 	}));
@@ -427,7 +449,8 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 					assignment = isOrigin || task.status !== "active" ? assignmentText(task) : receiverAssignment(activeCore, task, context);
 				}
 				const countText = isOrigin && details.messageCount > 0 ? `\n- messages: ${details.messageCount} (page with messageLimit and messagesAfter)` : "";
-				return toolResult({ ...details, deliveryEvidence, ...(page && { messages: page.details }) },
+				const linked = continuation.status(task.taskId);
+				return toolResult({ ...details, deliveryEvidence, ...(linked && { continuation: linked }), ...(page && { messages: page.details }) },
 					`## task status\n- task: \`${task.taskId}\`\n- status: ${task.status}${assignment}${deliveryEvidenceText(deliveryEvidence)}${countText}${page?.text ?? ""}`);
 			} catch (error) { return taskError(error); }
 		},
@@ -487,7 +510,24 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 	}));
 	tools.push(defineTool({
 		name: "agent_task_ack", label: "Acknowledge Agent Task", description: "Record parent acknowledgement as an origin-owned logical event.", parameters: TaskIdParams,
-		async execute(_id, params, signal) { try { await (await configuredCore(signal)).acknowledgeParent(params.taskId, signal); void requestRefresh(); return toolResult({ taskId: params.taskId }, `## task acknowledged\n- task: \`${params.taskId}\``); } catch (error) { return taskError(error); } },
+		async execute(_id, { taskId }, signal) {
+			try {
+				const activeCore = await configuredCore(signal);
+				const generation = continuation.generation;
+				const linked = continuation.has(taskId);
+				try {
+					await activeCore.acknowledgeParent(taskId, signal);
+				} catch (error) {
+					// Delivery to the worker may fail after the origin has committed the ACK.
+					if (!linked || generation !== continuation.generation) throw error;
+					if (!hasOriginAcknowledgement(activeCore, taskId)) throw error;
+					return taskError(error, { taskId, effect: "origin ACK recorded", continuation: await continuation.consume(activeCore, taskId) });
+				}
+				void requestRefresh();
+				const result = linked && generation === continuation.generation ? await continuation.consume(activeCore, taskId) : undefined;
+				return toolResult({ taskId, ...(result && { continuation: result }) }, `## task acknowledged\n- task: \`${taskId}\``);
+			} catch (error) { return taskError(error); }
+		},
 	}));
 	tools.push(defineTool({
 		name: "agent_task_done", label: "Complete Agent Task", description: "Record a terminal intent in this lifetime before relay submission.", parameters: DoneParams,
@@ -593,16 +633,23 @@ function deliveryEvidenceText(evidence: TaskDeliveryEvidence): string {
 	return `\n- receiver receipt (RAM): ${evidence.receiverReceipt}\n- Pi insertion: ${insertion}\n- wake acceptance: ${evidence.wakeAcceptance}\n- model execution: ${evidence.modelExecution}`;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function toolResult(details: unknown, markdown: string): AgentTaskToolResult {
+	if (isRecord(details) && details.continuation) markdown += `\n- continuation: ${JSON.stringify(details.continuation)}`;
 	return { content: [{ type: "text", text: markdown }], details };
 }
 
-function taskError(error: unknown): AgentTaskToolResult {
+function taskError(error: unknown, recorded?: { taskId: string; effect: "assignment admitted" | "origin ACK recorded"; continuation?: object }): AgentTaskToolResult {
 	const message = error instanceof Error ? error.message : "task operation failed";
-	if (error instanceof TaskProtocolError) {
-		return toolResult({ ...error.details, error: { code: error.code, message, retryable: error.retryable } }, `## task error\n- ${message}`);
-	}
-	return toolResult({ error: { code: "TASK_ERROR", message, retryable: true } }, `## task error\n- ${message}`);
+	const protocol = error instanceof TaskProtocolError ? error : undefined;
+	return toolResult({
+		...protocol?.details,
+		error: { code: protocol?.code ?? "TASK_ERROR", message, retryable: protocol?.retryable ?? true },
+		...(recorded && { taskId: recorded.taskId, continuation: recorded.continuation }),
+	}, `## task error\n- ${message}` + (recorded ? `\n- ${recorded.effect}: \`${recorded.taskId}\`; relay delivery not confirmed` : ""));
 }
 
 function blockedCancellationResult(core: TaskCore, taskId: string, error: unknown): AgentTaskToolResult | undefined {

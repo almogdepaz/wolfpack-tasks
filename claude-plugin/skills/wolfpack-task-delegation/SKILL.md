@@ -28,6 +28,16 @@ startup prompts (`--plan`, `--prompt-file`, `--prompt`) and `--notify-parent` re
 
 prefer one cohesive implementation handoff per approved PR or phase; split only at a real approval, design, isolation, or blocker boundary—not per issue, commit, finding, or verification checkpoint.
 
+## optional continuation binding
+
+for approved multi-step work on the same machine, create a core continuation item, then send with `continuation: { id, item }`. the shared Pi/Claude runtime binds the returned task ID as the owner identified by `WOLFPACK_SESSION_ID`. ordinary sends stay unchanged.
+
+the plugin reports canonical terminals: `completed` for completion, `failed` otherwise. the default report is presence-only. to request an artifact digest, the worker sets `agent_task_done.result.continuationResultRef` to an explicit absolute file path. core validates the file; relative `artifacts` paths do not opt in. set an item deadline. for a file outside the owner project, name the child session on the item and have that child report the file to core before completion. use the same absolute, canonical path in both reports. never copy an unverified result into the owner project to bypass path checks.
+
+verify the result, then ACK exactly once. ACK also requests consumption of the matching Plan outcome. verify `consumed: true` or inspect the Plan separately. inspect returned `continuation` flags (`bound`, attempted `reported`/`consumed`) and `error`; core HTTP, network, configuration, or validation failures do not fail the task operation. bound send/ACK calls wait at most two seconds total for bookkeeping. `pending: true` means work continues in the background; inspect status later without resending the assignment. unbound ACKs and lifecycle intake do not wait for continuation HTTP. status retains the diagnostic; repeated ACK can retry bookkeeping with stable operation IDs. a relay error can follow local admission or ACK recording. inspect the task ID and Plan separately; do not resend work to repair a continuation failure.
+
+the plugin wake path stays first. core waits 120 seconds after report, but independent queues can each produce one wake for the same outcome. inspect state on duplicate turns; do not repeat completed work. binding state is RAM-only. after a restart or endpoint replacement, `UNKNOWN_TASK` is not a completion or an ACK. inspect the Plan and independently verify evidence. never reconstruct an ACK or replay a send.
+
 ## role model selection
 
 This package names no models. Spawn mechanics, including model selection, belong to `wolfpack-tailnet-control`. In short: pass `--model "$WOLFPACK_IMPLEMENTER_MODEL"` for the editing implementer or `--model "$WOLFPACK_REVIEWER_MODEL"` for the read-only reviewer when that variable is set; otherwise omit `--model`, so the Pi child uses its configured default model. An explicit user or project model choice overrides both. never infer role or model from the session name.
@@ -49,7 +59,7 @@ This package names no models. Spawn mechanics, including model selection, belong
 }
 ```
 
-The default `agent_task_send` schema is exactly `to`, `task`, and optional `timeoutMs`. Unsupported fields are rejected rather than translated. use at least `3600000` milliseconds for coding assignments; timeout is a failure deadline, not a progress-poll interval.
+`agent_task_send` requires `to` and `task`. optional fields are `timeoutMs` and `continuation: { id, item }`. Unsupported fields are rejected rather than translated. use at least `3600000` milliseconds for coding assignments; timeout is a failure deadline, not a progress-poll interval.
 
 ## phase roles and handoffs
 

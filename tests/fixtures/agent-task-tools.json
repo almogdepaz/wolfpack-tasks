@@ -1,6 +1,7 @@
 {
   "order": [
     "on:session_start",
+    "on:resources_discover",
     "on:agent_end",
     "on:agent_settled",
     "on:turn_end",

@@ -45,6 +45,8 @@ export interface AgentTaskHost extends SessionLookupHost {
 
 /** The subset of a host session context the runtime reads. Pi's `ExtensionContext` satisfies it structurally. */
 export interface AgentTaskRuntimeContext {
+	/** Pi's run mode. `print` and `json` are one-shot runs whose caller reads the last answer. */
+	readonly mode?: string;
 	isIdle(): boolean;
 	hasPendingMessages(): boolean;
 	readonly sessionManager: { readonly getEntries: () => readonly unknown[] };
@@ -72,6 +74,8 @@ export interface AgentTaskToolDefinition<TParams extends TSchema = TSchema> {
 /** Host lifecycle hooks. Pi maps them one to one to its extension events; other hosts map their own lifecycle onto them. */
 export interface AgentTaskLifecycle {
 	session_start(event: unknown, context: AgentTaskRuntimeContext): Promise<void>;
+	/** Every extension finished `session_start`; the host can submit a startup prompt next. */
+	startup_finished(): void;
 	agent_end(event: unknown, context: AgentTaskRuntimeContext): Promise<void>;
 	agent_settled(event: unknown, context: AgentTaskRuntimeContext): Promise<void>;
 	turn_end(event?: unknown, context?: AgentTaskRuntimeContext): Promise<void>;
@@ -152,12 +156,18 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 	let relayLossRecovery: Promise<void> | undefined;
 	let pendingRelayLossCount: number | undefined;
 	const lostTasks = createLostTasks(host, () => { void requestRefresh(); });
-	let starting = false;
+	/**
+	 * A lost-task wake before the caller submitted its startup prompt makes Pi refuse that prompt. Startup is over when the
+	 * host says so or, for a host that never does, when a run with a user prompt ended. Until then the notice waits.
+	 */
+	let startupFinished = false;
 	const refreshInbox = createSingleFlightInboxRefresh(async (signal) => {
 		const context = inboxContext;
 		const epoch = lifecycleEpoch;
 		const isCurrent = (): boolean => inboxContext === context && lifecycleEpoch === epoch;
 		if (!context) return undefined;
+		// Read before any await: a refresh that began during startup must not wake the session just after it.
+		const mayAnnounce = startupFinished && context.mode !== "print" && context.mode !== "json";
 		// Phased: intake runs ahead of speculative backlog work and ACK repair.
 		const work = createTaskWorkScope(signal, "phased");
 		signal = work.signal;
@@ -238,8 +248,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 		} finally {
 			// Task mail first. Lost-task notices and child events of this intake are presented even when task delivery failed.
 			if (isCurrent()) {
-				// A wake during session_start would start a run before the caller submits its prompt, and Pi would refuse the prompt.
-				if (!starting) lostTasks.announce(context);
+				if (mayAnnounce) lostTasks.announce(context);
 				presentChildEvents(host, context, activeCore.childEvents, lostTasks);
 			}
 		}
@@ -375,14 +384,17 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 
 	const lifecycle: AgentTaskLifecycle = { async session_start(_event, context) {
 		const epoch = ++lifecycleEpoch;
+		startupFinished = false;
 		if (host.durableHistory) lostTasks.start(context.sessionManager.getEntries());
 		await ownedLoader?.start();
 		if (epoch !== lifecycleEpoch) return;
 		startBackgroundRefresh(context, epoch);
-		starting = true;
-		try { await requestRefresh(); } finally { starting = false; }
-	}, async agent_end(_event, context) {
+		await requestRefresh();
+	}, startup_finished() {
+		startupFinished = true;
+	}, async agent_end(event, context) {
 		if (!inboxContext) return;
+		if (isRecord(event) && Array.isArray(event.messages) && event.messages.some((message) => isRecord(message) && message.role === "user")) startupFinished = true;
 		inboxContext = context;
 		await requestRefresh();
 	}, async agent_settled(_event, context) {
@@ -434,6 +446,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 					}
 					throw error;
 				}
+				lostTasks.replaced(params.to);
 				void requestRefresh();
 				const linked = params.continuation ? await bind(sent.taskId) : undefined;
 				return toolResult(linked ? { ...sent, continuation: linked } : sent, `## task accepted\n- task: \`${sent.taskId}\`\n- target: \`${params.to.relay}/${params.to.id}\`\n- delivery: relay acceptance only`);

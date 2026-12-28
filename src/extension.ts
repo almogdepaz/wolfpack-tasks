@@ -25,6 +25,7 @@ export function registerAgentTaskTools(pi: ExtensionAPI, core: TaskCore | undefi
 		appendEntry(customType, data) { pi.appendEntry(customType, data); },
 	}, core, createCore);
 	pi.on("session_start", lifecycle.session_start);
+	pi.on("resources_discover", () => { lifecycle.startup_finished(); });
 	pi.on("agent_end", lifecycle.agent_end);
 	pi.on("agent_settled", lifecycle.agent_settled);
 	pi.on("turn_end", lifecycle.turn_end);

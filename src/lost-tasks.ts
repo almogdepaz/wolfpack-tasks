@@ -16,9 +16,9 @@ import { resolveTaskEndpoint } from "./task-resolve";
 
 /** One admitted task: identity and addresses only, never assignment text. */
 const OPEN_TASK_CUSTOM_TYPE = "pi-tasks-open";
-/** The model received this task's outcome from a tool result, not from a presented task event. */
+/** A task that is settled without a presented task event: a tool result gave its outcome, or a new task replaced it. */
 const CLOSED_TASK_CUSTOM_TYPE = "pi-tasks-closed";
-/** A `done` event whose child was checked and is not the worker of a lost task. */
+/** A `done` event that needs no further check: its child is not the worker of a lost task, or a new task replaced that task. */
 const LOST_TASK_CHECK_CUSTOM_TYPE = "pi-tasks-lost-check";
 const LOST_TASKS_CUSTOM_TYPE = "pi-tasks-lost";
 const LOST_TASKS_WAKE_CUSTOM_TYPE = "pi-tasks-lost-wake";
@@ -44,6 +44,9 @@ export interface OpenTaskRecord {
 /** A `done` event to show once: the lost tasks of its worker, or none when the worker could not be identified. */
 interface LostTaskDone { readonly event: ChildEvent; readonly tasks: readonly OpenTaskRecord[] }
 
+/** A `done` event to match. One from an earlier lifetime can only belong to tasks recorded before it; a new one, to any lost task. */
+interface UncheckedDone { readonly event: ChildEvent; readonly recordedBefore?: readonly OpenTaskRecord[] }
+
 export interface LostTaskSignal {
 	readonly events: readonly ChildEvent[];
 	readonly text: string;
@@ -55,12 +58,14 @@ export interface LostTasks {
 	start(entries: readonly unknown[]): void;
 	/** Aborts lookups. Unfinished checks stay in history and restart with the next lifetime. */
 	stop(): void;
-	/** Called with local admission, before any delivery attempt. A new task for the target of an announced lost task replaces it. */
+	/** Called with local admission, before any delivery attempt. */
 	admitted(task: Omit<OpenTaskRecord, "sessionId">): void;
+	/** Call after a successful send: the parent acted on the notice, and the new task reports for this target's announced lost tasks. */
+	replaced(target: TaskEndpoint): void;
 	/** Records a terminal status that a tool call just gave the model. */
 	outcomeShown(core: TaskCore, taskId: string): void;
 	/**
-	 * Call on each refresh after `session_start` returned, with a connected endpoint. Endpoint ownership means that no
+	 * Call on each refresh after startup, with a connected endpoint and not in a one-shot run. Endpoint ownership means that no
 	 * other process still runs these tasks. It does not prove that this copy of the history is current: another process
 	 * on the same session file can have recorded an outcome after this one read it.
 	 */
@@ -79,9 +84,11 @@ interface Lifetime {
 	unannounced: readonly string[];
 	/** Set by the first `announce`. Lookups wait for it, because a finished lookup can wake the session. */
 	started: boolean;
-	/** Children already selected. The lost set only shrinks and retired endpoints never return, so one check is final. */
+	/** Children whose new `done` was selected. The lost set only shrinks and retired endpoints never return, so one check is final. */
 	readonly checked: Set<string>;
-	readonly pending: ChildEvent[];
+	/** Children already shown without a match; each causes one extra wake at most. */
+	readonly unidentified: Set<string>;
+	pending: UncheckedDone[];
 	matching: boolean;
 	ready: LostTaskDone[];
 	/** Tasks admitted in this lifetime whose outcome is not recorded. */
@@ -92,25 +99,34 @@ export function createLostTasks(host: AgentTaskHost, signalReady: () => void): L
 	const sessionId = host.durableHistory === true && token(host.sessionId) ? host.sessionId : undefined;
 	const create = (lost = new Map<string, OpenTaskRecord>(), announced = new Set<string>()): Lifetime => ({
 		lookups: new AbortController(), lost, announced, unannounced: [...lost.keys()].filter((taskId) => !announced.has(taskId)),
-		started: false, checked: new Set(), pending: [], matching: false, ready: [], open: new Set(),
+		started: false, checked: new Set(), unidentified: new Set(), pending: [], matching: false, ready: [], open: new Set(),
 	});
 	let life = create();
 
 	/** Matches children one at a time, outside the refresh, because a lookup runs a command. */
 	const match = async (current: Lifetime): Promise<void> => {
 		const { signal } = current.lookups;
-		for (let event = current.pending[0]; event !== undefined; event = current.pending[0]) {
+		/** Lost tasks this event can belong to; a task that already waits to be shown needs no second signal. */
+		const candidates = ({ recordedBefore }: UncheckedDone): readonly OpenTaskRecord[] => {
+			const waiting = new Set(current.ready.flatMap((done) => done.tasks.map((task) => task.taskId)));
+			return (recordedBefore ?? [...current.lost.values()]).filter((task) => current.lost.has(task.taskId) && !waiting.has(task.taskId));
+		};
+		for (let done = current.pending[0]; done !== undefined; done = current.pending[0]) {
+			const { event } = done;
 			let endpoint: TaskEndpoint | undefined;
 			try {
 				endpoint = (await resolveTaskEndpoint(host, { session: event.childSessionId }, signal)).taskEndpoint;
 			} catch { /* A child that cannot be identified is shown: one extra wake is better than silence. */ }
 			if (signal.aborted) return;
 			current.pending.shift();
-			const tasks = endpoint === undefined ? [] : [...current.lost.values()].filter((task) => sameEndpoint(task.target, endpoint));
-			if (endpoint !== undefined && tasks.length === 0) {
+			const possible = candidates(done);
+			const tasks = endpoint === undefined ? [] : possible.filter((task) => sameEndpoint(task.target, endpoint));
+			const unidentified = endpoint === undefined && possible.length > 0 && !current.unidentified.has(event.childSessionId);
+			if (tasks.length === 0 && !unidentified) {
 				host.appendEntry(LOST_TASK_CHECK_CUSTOM_TYPE, { eventId: event.eventId });
 				continue;
 			}
+			if (unidentified) current.unidentified.add(event.childSessionId);
 			current.ready.push({ event, tasks });
 			signalReady();
 		}
@@ -121,7 +137,7 @@ export function createLostTasks(host: AgentTaskHost, signalReady: () => void): L
 		for (const event of events) {
 			if (event.event !== "done" || life.checked.has(event.childSessionId)) continue;
 			life.checked.add(event.childSessionId);
-			life.pending.push(event);
+			life.pending.push({ event });
 			selected.push(event.eventId);
 		}
 		startMatching();
@@ -142,7 +158,7 @@ export function createLostTasks(host: AgentTaskHost, signalReady: () => void): L
 			if (sessionId === undefined) { life = create(); return; }
 			const history = readHistory(entries, sessionId);
 			life = create(history.lost, history.announced);
-			select(history.unchecked);
+			if (history.lost.size > 0) life.pending = history.unchecked;
 		},
 		stop() { life.lookups.abort(); },
 		admitted({ taskId, origin, target, expiresAt }) {
@@ -150,11 +166,19 @@ export function createLostTasks(host: AgentTaskHost, signalReady: () => void): L
 			const record: OpenTaskRecord = { taskId, sessionId, origin, target, expiresAt };
 			host.appendEntry(OPEN_TASK_CUSTOM_TYPE, record);
 			life.open.add(taskId);
-			// The parent acted on the notice, and the new task reports for this worker. readHistory applies the same rule.
-			for (const task of life.lost.values()) if (life.announced.has(task.taskId) && sameEndpoint(task.target, target)) life.lost.delete(task.taskId);
+		},
+		replaced(target) {
+			for (const task of life.lost.values()) {
+				if (!life.announced.has(task.taskId) || !sameEndpoint(task.target, target)) continue;
+				life.lost.delete(task.taskId);
+				host.appendEntry(CLOSED_TASK_CUSTOM_TYPE, { taskId: task.taskId });
+			}
 			life.ready = life.ready.flatMap((done) => {
 				const tasks = done.tasks.filter((task) => life.lost.has(task.taskId));
-				return done.tasks.length > 0 && tasks.length === 0 ? [] : [{ event: done.event, tasks }];
+				if (done.tasks.length === 0 || tasks.length > 0) return [{ event: done.event, tasks }];
+				// Without this entry, the next lifetime would match the old event to the new task.
+				host.appendEntry(LOST_TASK_CHECK_CUSTOM_TYPE, { eventId: done.event.eventId });
+				return [];
 			});
 		},
 		outcomeShown(core, taskId) {
@@ -189,14 +213,12 @@ export function createLostTasks(host: AgentTaskHost, signalReady: () => void): L
 }
 
 /** One pass over the session history of earlier lifetimes. */
-function readHistory(entries: readonly unknown[], sessionId: string): { lost: Map<string, OpenTaskRecord>; announced: Set<string>; unchecked: ChildEvent[] } {
+function readHistory(entries: readonly unknown[], sessionId: string): { lost: Map<string, OpenTaskRecord>; announced: Set<string>; unchecked: UncheckedDone[] } {
 	const lost = new Map<string, OpenTaskRecord>();
 	const resolved = new Set<string>(), announced = new Set<string>(), handledEvents = new Set<string>();
-	const unchecked = new Map<string, ChildEvent>();
-	/** Announced tasks by target, until a later task to the same target replaces them. */
-	const replaceable = new Map<string, string[]>();
-	const targetKey = (task: OpenTaskRecord): string => JSON.stringify([task.target.relay, task.target.id]);
-	for (const entry of entries) {
+	const unchecked = new Map<string, { readonly event: ChildEvent; readonly position: number }>();
+	const recordedAt = new Map<string, number>();
+	for (const [position, entry] of entries.entries()) {
 		if (!isRecord(entry)) continue;
 		const data = entry.type === "custom" ? entry.data : entry.type === "custom_message" ? entry.details : undefined;
 		if (!isRecord(data)) continue;
@@ -204,8 +226,7 @@ function readHistory(entries: readonly unknown[], sessionId: string): { lost: Ma
 			case OPEN_TASK_CUSTOM_TYPE:
 				if (!isOpenTaskRecord(data) || data.sessionId !== sessionId) break;
 				lost.set(data.taskId, data);
-				for (const taskId of replaceable.get(targetKey(data)) ?? []) resolved.add(taskId);
-				replaceable.delete(targetKey(data));
+				recordedAt.set(data.taskId, position);
 				break;
 			case CLOSED_TASK_CUSTOM_TYPE:
 			case RELAY_LOSS_CUSTOM_TYPE:
@@ -215,11 +236,7 @@ function readHistory(entries: readonly unknown[], sessionId: string): { lost: Ma
 				if (typeof data.taskId === "string" && isRecord(data.event) && TASK_EVENT_TYPES[String(data.event.type)]?.terminal === true) resolved.add(data.taskId);
 				break;
 			case LOST_TASKS_CUSTOM_TYPE:
-				for (const taskId of strings(data.lostTaskIds)) {
-					announced.add(taskId);
-					const task = lost.get(taskId);
-					if (task) replaceable.set(targetKey(task), [...replaceable.get(targetKey(task)) ?? [], taskId]);
-				}
+				for (const taskId of strings(data.lostTaskIds)) announced.add(taskId);
 				break;
 			case CHILD_EVENTS_CUSTOM_TYPE:
 				for (const taskId of strings(data.lostTaskIds)) resolved.add(taskId);
@@ -233,7 +250,7 @@ function readHistory(entries: readonly unknown[], sessionId: string): { lost: Ma
 				if (checks.size === 0 || !Array.isArray(data.events)) break;
 				for (const value of data.events) {
 					const event = isRecord(value) ? parseChildEvent({ ...value, kind: CHILD_EVENT_PAYLOAD_KIND }) : undefined;
-					if (typeof event === "object" && checks.has(event.eventId)) unchecked.set(event.eventId, event);
+					if (typeof event === "object" && checks.has(event.eventId)) unchecked.set(event.eventId, { event, position });
 				}
 				break;
 			}
@@ -243,7 +260,8 @@ function readHistory(entries: readonly unknown[], sessionId: string): { lost: Ma
 	return {
 		lost,
 		announced,
-		unchecked: [...unchecked.values()].filter((event) => !handledEvents.has(event.eventId)),
+		unchecked: [...unchecked.values()].filter(({ event }) => !handledEvents.has(event.eventId))
+			.map(({ event, position }) => ({ event, recordedBefore: [...lost.values()].filter((task) => recordedAt.get(task.taskId)! < position) })),
 	};
 }
 

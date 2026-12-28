@@ -55,6 +55,8 @@ export interface CreateTaskInput {
 	readonly target: TaskEndpoint;
 	readonly task: string;
 	readonly timeoutMs: number;
+	/** Runs inside the admission transaction, before any delivery attempt; a throw admits nothing. */
+	readonly onAdmitted?: (task: Pick<TaskRecord, "taskId" | "origin" | "target" | "expiresAt">) => void;
 }
 
 export interface SubmitIntentInput {
@@ -299,6 +301,7 @@ export function createTaskCore(options: TaskCoreOptions): TaskCore {
 				options.store.putTask(task);
 				options.store.appendEvent(created);
 				options.store.putOutbox(assignment);
+				input.onAdmitted?.({ taskId, origin: task.origin, target, expiresAt: task.expiresAt });
 			});
 			try {
 				await flush(signal, new Set([assignment.envelopeId]), work);

@@ -8,9 +8,10 @@ import { createTaskWorkScope } from "./task-work-scope";
 import { taskWorkerModeEnabled } from "./task-worker-mode";
 import { deliverTaskInbox, taskEntryEvidence } from "./task-inbox";
 import { RELAY_LOSS_CODES, taskErrorClass } from "./task-errors";
-import { TASK_EVENT_TYPES, TaskDeliveryEvidenceState, TaskDeliveryStage, TaskOutboxDeliveryError, TaskProtocolError, isBlockedOutboxDeliveryCode } from "./task-protocol";
+import { RELAY_LOSS_CUSTOM_TYPE, TASK_EVENT_TYPES, TaskDeliveryEvidenceState, TaskDeliveryStage, TaskOutboxDeliveryError, TaskProtocolError, isBlockedOutboxDeliveryCode } from "./task-protocol";
 import { CHILD_EVENTS_CUSTOM_TYPE, CHILD_EVENTS_RECORD_CUSTOM_TYPE, CHILD_EVENTS_WAKE_CUSTOM_TYPE, CHILD_EVENTS_WAKE_TEXT, renderChildEvents } from "./child-events";
 import type { ChildEventQueue } from "./child-events";
+import { createLostTasks, type LostTasks } from "./lost-tasks";
 import { createConfiguredTaskCore } from "./configured-task-core";
 import type { OwnedTaskCore } from "./configured-task-core";
 import { hasOriginAcknowledgement, TaskAssignmentDeliveryError, type SubmitIntentInput, type SubmitIntentOutcome, type TaskCore } from "./task-core";
@@ -25,7 +26,6 @@ const TARGET_NOT_REGISTERED_CODE = "TARGET_NOT_REGISTERED";
 /** Events that assign a task to their target: the original assignment and a reassignment to a lost target's successor. */
 const ASSIGNMENT_EVENTS: ReadonlySet<string> = new Set(["task.created", "task.reassigned"]);
 const RELAY_STATE_LOST_CODE = "RELAY_STATE_LOST";
-const RELAY_LOSS_CUSTOM_TYPE = "pi-tasks-relay-loss";
 const RELAY_LOSS_RECOVERY_GUIDANCE = "Parent/coordinator: independently verify work and side effects, obtain the worker's fresh taskEndpoint from structured Wolfpack session status, then send a new explicit assignment for the remaining scope. Do not replay the old task ID or infer a canonical outcome from local failure. Old history does not restore a lost task.";
 const WAIT_BACKOFF_INITIAL_MS = 250;
 const WAIT_BACKOFF_MAX_MS = 2_000;
@@ -39,6 +39,8 @@ export interface AgentTaskHost extends SessionLookupHost {
 		deliveryText?: string,
 	): void;
 	appendEntry(customType: string, data: unknown): void;
+	/** Set when appended entries are read back by later lifetimes of this session; enables lost-open-task notices. */
+	readonly durableHistory?: boolean;
 }
 
 /** The subset of a host session context the runtime reads. Pi's `ExtensionContext` satisfies it structurally. */
@@ -149,6 +151,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 	const configuredCore: ConfiguredCoreFactory = ownedLoader ?? (async (): Promise<TaskCore> => core!);
 	let relayLossRecovery: Promise<void> | undefined;
 	let pendingRelayLossCount: number | undefined;
+	const lostTasks = createLostTasks(host, () => { void requestRefresh(); });
 	const refreshInbox = createSingleFlightInboxRefresh(async (signal) => {
 		const context = inboxContext;
 		const epoch = lifecycleEpoch;
@@ -232,8 +235,11 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 				sessionManager: context.sessionManager,
 			}, signal, work);
 		} finally {
-			// Task mail first. Child events received by this intake are presented even when task delivery failed.
-			if (isCurrent()) presentChildEvents(host, context, activeCore.childEvents);
+			// Task mail first. Lost-task notices and child events of this intake are presented even when task delivery failed.
+			if (isCurrent()) {
+				lostTasks.announce(context, activeCore);
+				presentChildEvents(host, context, activeCore.childEvents, lostTasks);
+			}
 		}
 		if (isCurrent() && continuation.hasBindings()) continuation.refresh(activeCore);
 		return outboxError ?? inboxOutboxError;
@@ -367,6 +373,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 
 	const lifecycle: AgentTaskLifecycle = { async session_start(_event, context) {
 		const epoch = ++lifecycleEpoch;
+		if (host.durableHistory) lostTasks.start(context.sessionManager.getEntries());
 		await ownedLoader?.start();
 		if (epoch !== lifecycleEpoch) return;
 		startBackgroundRefresh(context, epoch);
@@ -387,6 +394,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 		inboxContext = undefined;
 		pendingRelayLossCount = undefined;
 		continuation.clear();
+		lostTasks.stop();
 		await ownedLoader?.close();
 	} };
 
@@ -415,7 +423,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 				};
 				let sent: { taskId: string };
 				try {
-					sent = await activeCore.createTask({ target: params.to, task: params.task, timeoutMs: params.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS }, signal);
+					sent = await activeCore.createTask({ target: params.to, task: params.task, timeoutMs: params.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS, onAdmitted: lostTasks.admitted }, signal);
 				} catch (error) {
 					// The outbox can deliver this same assignment later without another tool call.
 					if (error instanceof TaskAssignmentDeliveryError && params.continuation) {
@@ -449,6 +457,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 					assignment = isOrigin || task.status !== "active" ? assignmentText(task) : receiverAssignment(activeCore, task, context);
 				}
 				const countText = isOrigin && details.messageCount > 0 ? `\n- messages: ${details.messageCount} (page with messageLimit and messagesAfter)` : "";
+				lostTasks.outcomeShown(activeCore, task.taskId);
 				const linked = continuation.status(task.taskId);
 				return toolResult({ ...details, deliveryEvidence, ...(linked && { continuation: linked }), ...(page && { messages: page.details }) },
 					`## task status\n- task: \`${task.taskId}\`\n- status: ${task.status}${assignment}${deliveryEvidenceText(deliveryEvidence)}${countText}${page?.text ?? ""}`);
@@ -467,7 +476,10 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 					const activeCore = await configuredCore(signal);
 					const task = activeCore.getTask(params.taskId);
 					if (!task) return taskError(new TaskProtocolError("UNKNOWN_TASK", `unknown task: ${params.taskId}`, { retryable: false }));
-					if (terminal(task.status)) return toolResult(task, `## task status\n- task: \`${task.taskId}\`\n- status: ${task.status}`);
+					if (terminal(task.status)) {
+						lostTasks.outcomeShown(activeCore, task.taskId);
+						return toolResult(task, `## task status\n- task: \`${task.taskId}\`\n- status: ${task.status}`);
+					}
 					if (Date.now() >= deadline) return toolResult({ taskId: params.taskId, status: task.status }, `## task wait\n- task: \`${params.taskId}\`\n- status: ${task.status}\n- wait timed out`);
 					onUpdate?.({ content: [{ type: "text", text: `waiting for ${params.taskId}...` }], details: {} });
 					await abortableSleep(Math.max(1, Math.min(backoff, deadline - Date.now())), signal, () => new Error("task wait was cancelled"), (wake) => activeCore.onChange(wake));
@@ -499,7 +511,10 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 			try {
 				const activeCore = await configuredCore(signal);
 				try {
-					await activeCore.submitIntent({ taskId: params.taskId, type: "task.cancelled", payload: {} }, signal);
+					const cancelling = activeCore.submitIntent({ taskId: params.taskId, type: "task.cancelled", payload: {} }, signal);
+					// The origin commits its decision before delivery starts, so a reload during delivery keeps it.
+					lostTasks.outcomeShown(activeCore, params.taskId);
+					await cancelling;
 					void requestRefresh();
 					return toolResult({ taskId: params.taskId }, `## task cancellation requested\n- task: \`${params.taskId}\``);
 				} catch (error) {
@@ -516,7 +531,9 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 				const generation = continuation.generation;
 				const linked = continuation.has(taskId);
 				try {
-					await activeCore.acknowledgeParent(taskId, signal);
+					const acknowledging = activeCore.acknowledgeParent(taskId, signal);
+					lostTasks.outcomeShown(activeCore, taskId);
+					await acknowledging;
 				} catch (error) {
 					// Delivery to the worker may fail after the origin has committed the ACK.
 					if (!linked || generation !== continuation.generation) throw error;
@@ -537,8 +554,9 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 				let submission: SubmitIntentOutcome | undefined;
 				try {
 					const input: SubmitIntentInput = { taskId: params.taskId, type: `task.${params.status}`, payload: { summary: params.summary, ...(params.result === undefined ? {} : { result: params.result }), ...(params.error === undefined ? {} : { error: params.error }), ...(params.artifacts === undefined ? {} : { artifacts: params.artifacts }) } };
-					if (activeCore.submitIntentWithOutcome) submission = await activeCore.submitIntentWithOutcome(input, signal);
-					else await activeCore.submitIntent(input, signal);
+					const submitting = activeCore.submitIntentWithOutcome ? activeCore.submitIntentWithOutcome(input, signal) : activeCore.submitIntent(input, signal).then(() => undefined);
+					lostTasks.outcomeShown(activeCore, params.taskId);
+					submission = await submitting;
 				} catch (error) {
 					return blockedDoneResult(activeCore, params.taskId, params.status, error) ?? taskError(error);
 				}
@@ -588,18 +606,23 @@ interface TaskDeliveryEvidence {
 /**
  * Archives passive telemetry outside model context, then presents actionable events with one follow-up wake.
  * Like task mail, events wait while the host is busy or holds pending messages; they never steer an active turn.
+ * A `done` event is archived like other telemetry; one from the worker of a lost open task is also presented, once.
  * The entry details carry no task id, so task entry evidence ignores them.
  */
-function presentChildEvents(host: AgentTaskHost, context: AgentTaskRuntimeContext, queue: ChildEventQueue | undefined): void {
-	if (!queue) return;
-	for (const diagnostic of queue.takeDiagnostics()) context.ui.notify(diagnostic, "warning");
-	const records = queue.takeRecords();
-	if (records.events.length > 0) host.appendEntry(CHILD_EVENTS_RECORD_CUSTOM_TYPE, records);
+function presentChildEvents(host: AgentTaskHost, context: AgentTaskRuntimeContext, queue: ChildEventQueue | undefined, lostTasks: LostTasks): void {
+	for (const diagnostic of queue?.takeDiagnostics() ?? []) context.ui.notify(diagnostic, "warning");
+	const records = queue?.takeRecords();
+	if (records && records.events.length > 0) {
+		const lostTaskChecks = lostTasks.inspect(records.events);
+		host.appendEntry(CHILD_EVENTS_RECORD_CUSTOM_TYPE, lostTaskChecks.length > 0 ? { ...records, lostTaskChecks } : records);
+	}
 	// Check only actionable work before isIdle(): the Claude host requests a pointer there.
-	if (!queue.hasEvents() || context.hasPendingMessages() || !context.isIdle()) return;
-	const batch = queue.takeEvents();
-	const details = { childEvents: batch.events.map((event) => ({ eventId: event.eventId, childSessionId: event.childSessionId, event: event.event })), dropped: batch.dropped };
-	host.sendMessage({ customType: CHILD_EVENTS_CUSTOM_TYPE, content: renderChildEvents(batch), display: true, details }, { triggerTurn: false });
+	if ((!queue?.hasEvents() && !lostTasks.hasSignal()) || context.hasPendingMessages() || !context.isIdle()) return;
+	const actionable = queue?.takeEvents(), signal = lostTasks.takeSignal();
+	const batch = { events: [...actionable?.events ?? [], ...signal?.events ?? []], dropped: actionable?.dropped ?? 0 };
+	const details = { childEvents: batch.events.map((event) => ({ eventId: event.eventId, childSessionId: event.childSessionId, event: event.event })), dropped: batch.dropped, ...(signal && { lostTaskIds: signal.lostTaskIds }) };
+	const content = renderChildEvents(batch);
+	host.sendMessage({ customType: CHILD_EVENTS_CUSTOM_TYPE, content: signal ? `${content}\n\n${signal.text}` : content, display: true, details }, { triggerTurn: false });
 	host.sendMessage({ customType: CHILD_EVENTS_WAKE_CUSTOM_TYPE, content: CHILD_EVENTS_WAKE_TEXT, display: false, details }, { triggerTurn: true, deliverAs: "followUp" });
 }
 

@@ -57,6 +57,10 @@ export const TaskDeliveryStage = {
 	wakeAccepted: "wake_accepted",
 } as const;
 
+/** Session history entry types with task evidence, shared by the modules that write and read them. */
+export const TASK_EVENT_CUSTOM_TYPE = "pi-tasks-event";
+export const RELAY_LOSS_CUSTOM_TYPE = "pi-tasks-relay-loss";
+
 export const TaskDeliveryEvidenceState = {
 	confirmed: "confirmed",
 	blocked: "blocked",

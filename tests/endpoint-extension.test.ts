@@ -50,7 +50,7 @@ test("registers endpoint-owned tools with only relay-qualified opaque targets", 
 	await core.connect();
 	await relay.connect({ endpoint: { relay: "memory", id: "child" }, protocolVersion: "pi-tasks/v2", receiveCursor: "0" });
 	const tools: Record<string, Tool> = {};
-	registerAgentTaskTools({ on: () => undefined, registerTool(tool: unknown) { const value = tool as Tool; tools[value.name] = value; } } as unknown as ExtensionAPI, core);
+	registerAgentTaskTools({ on: () => undefined, appendEntry: () => undefined, registerTool(tool: unknown) { const value = tool as Tool; tools[value.name] = value; } } as unknown as ExtensionAPI, core);
 
 	const result = await tools.agent_task_send!.execute("call", { to: { relay: "memory", id: "child" }, task: "implement narrowly", timeoutMs: 1_000 }, new AbortController().signal, undefined, {});
 

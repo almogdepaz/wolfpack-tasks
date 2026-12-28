@@ -696,6 +696,7 @@ test("an unchecked old done event does not block the new task's done in the same
 	await oneShot.stop();
 	relay.onConnect = () => relay.childEvent(child(1));
 	const after = await startParent(relay, history, status.run);
+	await after.settle();
 	await waitFor(() => after.childEvents().length === 1);
 	await after.settle();
 	expect(after.childEvents().map(message => message.details.lostTaskIds)).toEqual([[next]]);

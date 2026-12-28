@@ -24,6 +24,7 @@ async function fixture() {
 	try {
 		registerAgentTaskTools({
 			on(event: string) { events.add(event); },
+			appendEntry() { undefined; },
 			registerTool(tool: Tool) { tools.set(tool.name, tool); },
 		} as unknown as ExtensionAPI, worker);
 	} finally {

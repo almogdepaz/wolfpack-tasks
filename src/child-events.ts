@@ -138,9 +138,15 @@ export function createChildEventQueue(): ChildEventQueue & { accept(intake: Chil
 			// not a task question: tracked work reports through task mail, and the human gets Wolfpack's input push.
 			// Explicit host teardown needs no model response; spontaneous exits (even code 0) remain actionable
 			// because work may be unfinished, and `error` remains actionable as a failure state.
+			// Lost open tasks are the one exception for `done`; the runtime applies it to these records (lost-tasks.ts).
 			if (intake.event.event === "done" || intake.event.event === "blocked" || (intake.event.event === "exited" && intake.event.reason === "killed")) {
 				records.push(intake.event);
-				if (records.length > LIMITS.PENDING) { records.shift(); droppedRecords++; }
+				if (records.length > LIMITS.PENDING) {
+					// Drop a repeated status first, so a chatty child cannot hide the only `done` of a lost task's worker.
+					const repeated = records.findIndex((older, index) => records.some((newer, position) => position > index && newer.childSessionId === older.childSessionId && newer.event === older.event));
+					records.splice(Math.max(0, repeated), 1);
+					droppedRecords++;
+				}
 				return;
 			}
 			events.push(intake.event);
@@ -165,6 +171,11 @@ export function createChildEventQueue(): ChildEventQueue & { accept(intake: Chil
 	};
 }
 
+/** Names a child with bounded JSON strings, safe outside the child-reported block. */
+export function childEventLabel(event: ChildEvent): string {
+	return `child ${JSON.stringify(bounded(event.childName, LIMITS.NAME_CODE_POINTS))} (session ${JSON.stringify(bounded(event.childSessionId, LIMITS.NAME_CODE_POINTS))})`;
+}
+
 /**
  * One model-visible entry for a batch. Enumerated fields are listed per event; child-controlled text goes only in the
  * labeled block, one JSON string per line, so it cannot end the block or pose as adapter text.
@@ -173,7 +184,7 @@ export function renderChildEvents(batch: ChildEventBatch): string {
 	const lines = [`## wolfpack child events (${batch.events.length})`];
 	const reported: string[] = [];
 	for (const event of batch.events) {
-		const child = `child ${JSON.stringify(bounded(event.childName, LIMITS.NAME_CODE_POINTS))} (session ${JSON.stringify(bounded(event.childSessionId, LIMITS.NAME_CODE_POINTS))})`;
+		const child = childEventLabel(event);
 		const facts = [`event ${event.event}`, `state ${word(event.state)}`];
 		if (event.event === "done") facts.push(CHILD_RUNTIME_SETTLED_TEXT);
 		if (event.inputKind !== undefined) facts.push(`input ${word(event.inputKind)}`);

@@ -152,6 +152,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 	let relayLossRecovery: Promise<void> | undefined;
 	let pendingRelayLossCount: number | undefined;
 	const lostTasks = createLostTasks(host, () => { void requestRefresh(); });
+	let starting = false;
 	const refreshInbox = createSingleFlightInboxRefresh(async (signal) => {
 		const context = inboxContext;
 		const epoch = lifecycleEpoch;
@@ -237,7 +238,8 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 		} finally {
 			// Task mail first. Lost-task notices and child events of this intake are presented even when task delivery failed.
 			if (isCurrent()) {
-				lostTasks.announce(context, activeCore);
+				// A wake during session_start would start a run before the caller submits its prompt, and Pi would refuse the prompt.
+				if (!starting) lostTasks.announce(context);
 				presentChildEvents(host, context, activeCore.childEvents, lostTasks);
 			}
 		}
@@ -377,7 +379,8 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 		await ownedLoader?.start();
 		if (epoch !== lifecycleEpoch) return;
 		startBackgroundRefresh(context, epoch);
-		await requestRefresh();
+		starting = true;
+		try { await requestRefresh(); } finally { starting = false; }
 	}, async agent_end(_event, context) {
 		if (!inboxContext) return;
 		inboxContext = context;
@@ -496,6 +499,7 @@ export function createAgentTaskRuntime(host: AgentTaskHost, core: TaskCore | und
 				const records = activeCore.listTasks();
 				const tasks = params.all === true ? records : records.filter(task => task.status === "active"
 					|| (sameEndpoint(task.origin, activeCore.endpoint) && !task.events.some(event => event.type === "task.parent_acknowledged")));
+				for (const task of tasks) lostTasks.outcomeShown(activeCore, task.taskId);
 				const hint = tasks.length < records.length ? "\nHINT: use all: true to show the full inbox history." : "";
 				return toolResult({ tasks }, `## task inbox\n${tasks.map((task) => `- \`${task.taskId}\`: ${task.status}${receiverAssignment(activeCore, task, context)}`).join("\n") || "- empty"}${hint}`);
 			} catch (error) { return taskError(error); }

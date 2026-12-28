@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createFauxCore, fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { createConfiguredTaskCore } from "../src/configured-task-core";
-import { registerAgentTaskTools } from "../src/extension";
+import { IDLE_POLL_MS, registerAgentTaskTools } from "../src/extension";
 import { createAgentTaskRuntime } from "../src/agent-task-runtime";
 import type { CommandRunner } from "../src/wolfpack-command";
 import { startHarness, waitFor, wolfpackEnv } from "./claude-harness";
@@ -32,6 +36,7 @@ function createRelay() {
 	const relay = {
 		items, sends, endpoint: { relay: RELAY, id: "" },
 		connectError: undefined as string | undefined, sendError: undefined as string | undefined, hangSends: false,
+		onConnect: undefined as (() => void) | undefined,
 		reset() { epoch++; },
 		push(envelope: Record<string, unknown> & { envelopeId: string }) {
 			items.push({ cursor: String(++seq), target: relay.endpoint.id, envelope: { protocolVersion: 2, target: relay.endpoint, createdAt: new Date().toISOString(), ...envelope } });
@@ -55,7 +60,7 @@ function createRelay() {
 			switch (body.operation) {
 				case "connect":
 					if (relay.connectError) return refuse(relay.connectError);
-					if (body.epoch === undefined) relay.endpoint = { relay: RELAY, id: uuid("b", ++connects) };
+					if (body.epoch === undefined) { relay.endpoint = { relay: RELAY, id: uuid("b", ++connects) }; relay.onConnect?.(); }
 					return reply({ kind: "connected", endpoint: relay.endpoint, leaseExpiresAt: new Date(Date.now() + 60_000).toISOString() });
 				case "resolve": return reply({ kind: "resolved", endpoint: body.target });
 				case "send":
@@ -133,6 +138,9 @@ async function startParent(relay: ReturnType<typeof createRelay>, history: Sessi
 	};
 	cleanups.push(parent.stop);
 	await handlers.session_start!({}, context);
+	// The caller of a start can still submit a prompt, so lost tasks never wake the session during session_start.
+	expect(sent.filter(message => message.customType.startsWith("pi-tasks-lost") || message.details.lostTaskIds)).toEqual([]);
+	await parent.refresh();
 	return parent;
 }
 
@@ -165,6 +173,7 @@ test("a done event of a lost task's worker wakes the reloaded parent once, after
 	expect(after.childEvents()[0]!.content).toContain("event done");
 	expect(after.childEvents()[0]!.content).toContain(taskId);
 	expect(after.childEvents()[0]!.content).toContain("not a task outcome");
+	for (const message of [notice, after.childEvents()[0]!.content]) expect(message).toContain("send it a new task that asks for its result");
 	expect(after.wakes()).toHaveLength(2);
 	relay.childEvent(child(1));
 	await after.settle();
@@ -178,6 +187,83 @@ test("a done event of a lost task's worker wakes the reloaded parent once, after
 	expect(again.sent).toEqual([]);
 	expect(status.lookups).toHaveLength(1);
 });
+
+/** A real Pi session over an existing history: the extension is loaded, and a local model answers every request. */
+async function realSession(relay: ReturnType<typeof createRelay>, history: SessionManager, run: CommandRunner) {
+	const directory = mkdtempSync(join(tmpdir(), "pi-tasks-lost-")), requests: string[][] = [];
+	const faux = createFauxCore({ api: "faux", provider: "faux" });
+	const answer = (context: { messages: readonly unknown[] }) => {
+		requests.push(context.messages.map(message => JSON.stringify(message)));
+		faux.appendResponses([answer as never]);
+		return fauxAssistantMessage(`answer ${requests.length}`);
+	};
+	faux.setResponses([answer as never]);
+	const modelRuntime = await ModelRuntime.create({ authPath: join(directory, "auth.json"), modelsPath: join(directory, "models.json"), allowModelNetwork: false });
+	modelRuntime.registerProvider("faux", { baseUrl: "http://127.0.0.1:1", apiKey: "local", api: faux.api, streamSimple: faux.streamSimple as never, models: faux.models as never });
+	const resourceLoader = new DefaultResourceLoader({ cwd: directory, agentDir: directory, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+		extensionFactories: [pi => registerAgentTaskTools(pi, undefined, (signal, rebind) => createConfiguredTaskCore({ sessionName: "parent", baseUrl: "http://127.0.0.1:1", fetch: relay.fetch, rebind }, signal), run)] });
+	await resourceLoader.reload();
+	const { session } = await createAgentSession({ cwd: directory, agentDir: directory, resourceLoader, sessionManager: history, modelRuntime, model: modelRuntime.getModel("faux", faux.getModel().id)!, noTools: "builtin" });
+	cleanups.push(async () => {
+		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		session.dispose();
+		rmSync(directory, { recursive: true, force: true });
+	});
+	/** Model-visible history after `from`: user prompts, assistant text and custom message types, in order. */
+	const transcript = (from: number) => history.getEntries().slice(from).flatMap(entry => {
+		if (entry.type === "custom_message") return [entry.customType];
+		if (entry.type !== "message" || (entry.message.role !== "user" && entry.message.role !== "assistant")) return [];
+		const { content } = entry.message;
+		return [`${entry.message.role}: ${typeof content === "string" ? content : content.map(part => part.type === "text" ? part.text : part.type).join("")}`];
+	});
+	return { session, requests, transcript };
+}
+
+const NOTICE = ["pi-tasks-lost", "pi-tasks-lost-wake"], SIGNAL = ["pi-tasks-child-events", "pi-tasks-child-events-wake"];
+
+test.each([false, true])("real session: a restart with a prompt keeps and answers the prompt, then gives the notice and one wake (done at startup: %s)", async doneAtStartup => {
+	const relay = createRelay(), history = SessionManager.inMemory();
+	const status = sessionStatus(new Map([[child(1), worker(1)]]));
+	const before = await startParent(relay, history, status.run);
+	const taskId = await before.send(worker(1));
+	await before.stop();
+	if (doneAtStartup) relay.onConnect = () => relay.childEvent(child(1));
+
+	const from = history.getEntries().length;
+	const { session, requests, transcript } = await realSession(relay, history, status.run);
+	await session.bindExtensions({});
+	await session.prompt("USER PROMPT");
+	const expected = [...NOTICE, ...(doneAtStartup ? SIGNAL : [])];
+	await waitFor(() => expected.every(type => transcript(from).includes(type)) && session.isIdle);
+	await session.waitForIdle();
+
+	const seen = transcript(from);
+	expect(seen.slice(0, 3)).toEqual(["user: USER PROMPT", "assistant: answer 1", "pi-tasks-lost"]);
+	for (const type of expected) expect(seen.filter(item => item === type)).toHaveLength(1);
+	expect(requests[0]!.join()).toContain("USER PROMPT");
+	expect(requests[0]!.join()).not.toContain(taskId);
+	expect(requests.at(-1)!.join()).toContain(taskId);
+	// Later settles add nothing.
+	const settled = transcript(from).length;
+	await session.prompt("SECOND PROMPT");
+	await session.waitForIdle();
+	expect(transcript(from).slice(settled)).toEqual(["user: SECOND PROMPT", expect.stringMatching(/^assistant: /)]);
+});
+
+test("real session: an idle restart without a prompt gives the notice and one wake with the next background refresh", async () => {
+	const relay = createRelay(), history = SessionManager.inMemory();
+	const status = sessionStatus(new Map());
+	const before = await startParent(relay, history, status.run);
+	await before.send(worker(1));
+	await before.stop();
+	const from = history.getEntries().length;
+	const { session, transcript } = await realSession(relay, history, status.run);
+	await session.bindExtensions({});
+	expect(transcript(from)).toEqual([]);
+	await waitFor(() => transcript(from).length === 3, IDLE_POLL_MS + 3_000);
+	await session.waitForIdle();
+	expect(transcript(from)).toEqual([...NOTICE, "assistant: answer 1"]);
+}, IDLE_POLL_MS + 6_000);
 
 test("without a reload, done stays passive, looks nothing up and adds no message", async () => {
 	const relay = createRelay(), history = SessionManager.inMemory();
@@ -272,15 +358,28 @@ test.each(["completed", "failed", "timed_out", "cancelled", "acknowledged", "rel
 	expect(status.lookups).toEqual([]);
 });
 
-test.each(["agent_task_wait", "agent_task_status"])("an outcome the model read with %s is known after a reload", async tool => {
+test.each(["agent_task_wait", "agent_task_status", "agent_task_inbox"])("an outcome the model read with %s is known after a reload", async tool => {
 	const relay = createRelay(), history = SessionManager.inMemory();
 	const before = await startParent(relay, history);
 	const taskId = await before.send(worker(1));
 	before.setIdle(false);
 	relay.terminal(taskId, worker(1), "task.completed");
 	await before.refresh();
-	expect((await before.call(tool, { taskId })).details.status).toBe("completed");
+	expect((await before.call(tool, tool === "agent_task_inbox" ? {} : { taskId })).content[0]!.text).toContain("completed");
 	await before.stop();
+	expect((await startParent(relay, history)).sent).toEqual([]);
+});
+
+test("a parent that finishes its own task does not lose it with a reload during delivery", async () => {
+	const relay = createRelay(), history = SessionManager.inMemory();
+	const before = await startParent(relay, history);
+	const taskId = await before.send(worker(1));
+	before.setIdle(false);
+	relay.hangSends = true;
+	void before.call("agent_task_done", { taskId, status: "completed", summary: "finished here" });
+	await waitFor(() => relay.sends.length === 2);
+	await before.stop();
+	relay.hangSends = false;
 	expect((await startParent(relay, history)).sent).toEqual([]);
 });
 
@@ -376,6 +475,79 @@ test("several lost tasks: one notice, and one wake per worker", async () => {
 	await after.refresh();
 	await waitFor(() => after.childEvents().flatMap(message => message.details.lostTaskIds).length === 2);
 	expect(after.childEvents().flatMap(message => message.details.lostTaskIds).sort()).toEqual([third, fourth].sort());
+});
+
+test("a new task to the same worker after the notice replaces the lost task, also after further reloads", async () => {
+	const relay = createRelay(), history = SessionManager.inMemory();
+	const status = sessionStatus(new Map([[child(1), worker(1)], [child(2), worker(2)]]));
+	const before = await startParent(relay, history, status.run);
+	const lost = await before.send(worker(1)), other = await before.send(worker(2));
+	await before.stop();
+
+	const middle = await startParent(relay, history, status.run);
+	expect(middle.notices()[0]!.details.lostTaskIds).toEqual([lost, other]);
+	const recovery = await middle.send(worker(1));
+	relay.childEvent(child(1));
+	await middle.settle();
+	expect(middle.childEvents()).toEqual([]);
+	await middle.stop();
+
+	// The recovery task is now lost itself: only it is announced, and only it is named by the signal.
+	const after = await startParent(relay, history, status.run);
+	expect(after.notices().map(notice => notice.details.lostTaskIds)).toEqual([[recovery]]);
+	relay.childEvent(child(1));
+	await after.refresh();
+	await waitFor(() => after.childEvents().length === 1);
+	expect(after.childEvents()[0]!.details.lostTaskIds).toEqual([recovery]);
+	const second = await after.send(worker(1));
+	relay.terminal(second, worker(1), "task.completed");
+	await after.refresh();
+	await after.stop();
+
+	// The recovery completed: its worker is silent, and the untouched lost task still has its signal.
+	const last = await startParent(relay, history, status.run);
+	expect(last.sent).toEqual([]);
+	relay.childEvent(child(1));
+	await last.settle();
+	expect(last.sent).toEqual([]);
+	relay.childEvent(child(2));
+	await last.refresh();
+	await waitFor(() => last.childEvents().length === 1);
+	expect(last.childEvents()[0]!.details.lostTaskIds).toEqual([other]);
+});
+
+test("a worker signal that waits for an idle session is dropped when the parent sends that worker a new task", async () => {
+	const relay = createRelay(), history = SessionManager.inMemory();
+	const status = sessionStatus(new Map([[child(1), worker(1)]]));
+	const before = await startParent(relay, history, status.run);
+	await before.send(worker(1));
+	await before.stop();
+	const after = await startParent(relay, history, status.run);
+	after.setIdle(false);
+	relay.childEvent(child(1));
+	await after.settle();
+	expect(status.lookups).toHaveLength(1);
+	await after.send(worker(1));
+	after.setIdle(true);
+	await after.refresh();
+	expect(after.childEvents()).toEqual([]);
+});
+
+test.each([true, false])("a new task sent before the notice does not remove the lost task from it (same lifetime: %s)", async sameLifetime => {
+	const relay = createRelay(), history = SessionManager.inMemory();
+	const before = await startParent(relay, history);
+	const lost = await before.send(worker(1));
+	await before.stop();
+	const busy = await startParent(relay, history, undefined, false);
+	const next = await busy.send(worker(1));
+	if (sameLifetime) {
+		busy.setIdle(true);
+		await busy.refresh();
+		expect(busy.notices()[0]!.details.lostTaskIds).toEqual([lost]);
+		return;
+	}
+	await busy.stop();
+	expect((await startParent(relay, history)).notices()[0]!.details.lostTaskIds).toEqual([lost, next]);
 });
 
 test("a done event that arrives while the session is busy survives another reload and follows the notice", async () => {
